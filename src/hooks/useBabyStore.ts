@@ -20,6 +20,7 @@ import {
   ViewDaysLimit,
 } from '../types/baby';
 import { shiftDateKey, toLocalDateKey } from '../utils/formatters';
+import { resolveImageUrl } from '../utils/imageCompress';
 import { useOnlineStatus } from './useOnlineStatus';
 
 const STORAGE_KEYS = {
@@ -70,52 +71,39 @@ function stripDemoRecordsFromSnapshot(snapshot: SyncPayload): SyncPayload {
       if (copy.isDemo !== undefined) {
         delete copy.isDemo;
       }
-      // Once a log photo has been backed up to Google Drive, omit raw Base64 from state JSON
-      // to keep NordicBabyState compact and well under Google Sheets' 50,000-char cell limit
-      if (copy.photoDriveUrl && copy.photoDataUrl) {
-        delete copy.photoDataUrl;
+      if (copy.photoDriveUrl) {
+        copy.photoDriveUrl = resolveImageUrl(copy.photoDriveUrl) || copy.photoDriveUrl;
+        // Once a log photo has been backed up to Google Drive, omit raw Base64 from state JSON
+        // to keep NordicBabyState compact and well under Google Sheets' 50,000-char cell limit
+        if (copy.photoDataUrl) {
+          delete copy.photoDataUrl;
+        }
       }
       return copy;
     });
 
   // Deduplicate avatarDataUrl between snapshot.profile and snapshot.babies[0]
   // (normalizePayload automatically restores profile from babies[0] on every Pull!)
-  // This cuts avatar JSON payload size in half so 160x160 JPEG avatars never hit the 50k cell cap.
-  const babies = Array.isArray(snapshot.babies) && snapshot.babies.length > 0
+  // This cuts avatar JSON payload size in half so 160x160 JPEG avatars stay well below 15k chars.
+  const babies = (Array.isArray(snapshot.babies) && snapshot.babies.length > 0
     ? snapshot.babies
-    : [snapshot.profile];
+    : [snapshot.profile]
+  ).map((b) => ({
+    ...b,
+    avatarDataUrl: resolveImageUrl(b.avatarDataUrl),
+  }));
   const dedupedProfile: BabyProfile =
     babies[0] && babies[0].id === snapshot.profile.id && babies[0].avatarDataUrl
       ? { ...snapshot.profile, avatarDataUrl: undefined }
-      : snapshot.profile;
+      : { ...snapshot.profile, avatarDataUrl: resolveImageUrl(snapshot.profile.avatarDataUrl) };
 
-  const basePayload: SyncPayload = {
+  return {
     ...snapshot,
     profile: dedupedProfile,
     babies,
     logs: cleanLogs,
     isDemoData: false,
   };
-
-  // Extra safety budget guard for older single-cell GAS deployments (50,000-char Google Sheets cell limit):
-  // If serialized JSON still exceeds 46,000 chars because of un-uploaded log photoDataUrl strings,
-  // trim photoDataUrl on older logs while strictly preserving baby profile & avatarDataUrl.
-  if (JSON.stringify(basePayload).length > 46_000) {
-    const trimmedLogs = cleanLogs.map((l, idx) => {
-      if (idx > 0 && l.photoDataUrl) {
-        const copy = { ...l };
-        delete copy.photoDataUrl;
-        return copy;
-      }
-      return l;
-    });
-    return {
-      ...basePayload,
-      logs: trimmedLogs,
-    };
-  }
-
-  return basePayload;
 }
 
 function safeReadJson<T>(key: string, fallback: T): T {
@@ -191,8 +179,9 @@ function normalizeBabyProfile(raw: Partial<BabyProfile>, fallbackId: string): Ba
     avatar?: string;
     photoUrl?: string;
   };
-  const resolvedAvatar =
-    rawWithAliases.avatarDataUrl || rawWithAliases.avatar || rawWithAliases.photoUrl || undefined;
+  const resolvedAvatar = resolveImageUrl(
+    rawWithAliases.avatarDataUrl || rawWithAliases.avatar || rawWithAliases.photoUrl || undefined
+  );
 
   return {
     id: raw.id || fallbackId,
@@ -291,10 +280,22 @@ function normalizePayload(raw: SyncPayload): SyncPayload {
         : DEFAULT_TAIWAN_VACCINES.map((v) => ({ ...v }));
   }
 
+  const normalizedLogs: DailyLogItem[] = Array.isArray(raw.logs)
+    ? raw.logs.map((item) => {
+        if (!item.photoDriveUrl) return item;
+        const directUrl = resolveImageUrl(item.photoDriveUrl);
+        if (directUrl && directUrl !== item.photoDriveUrl) {
+          return { ...item, photoDriveUrl: directUrl };
+        }
+        return item;
+      })
+    : [];
+
   return {
     ...raw,
     profile: babies[0],
     babies,
+    logs: normalizedLogs,
     members,
     handoverNote: handoverNotesByBaby[firstBabyId].note,
     handoverNoteUpdatedBy: handoverNotesByBaby[firstBabyId].updatedBy,
@@ -757,6 +758,11 @@ export function useBabyStore() {
       isSyncingRef.current = true;
       setSyncStatus('syncing');
       setSyncError(null);
+      const pendingPhotoLogIds = new Set(
+        sanitizedSnapshot.logs
+          .filter((l) => Boolean(l.photoDataUrl && !l.photoDriveUrl))
+          .map((l) => l.id)
+      );
       try {
         const res = await fetch(targetUrl, {
           method: 'POST',
@@ -770,6 +776,34 @@ export function useBabyStore() {
         if (json && json.ok === false) {
           throw new Error(json.error || '試算表寫入失敗');
         }
+
+        // If GAS returned uploaded Google Drive URLs, immediately swap local heavy photoDataUrl -> cloud photoDriveUrl
+        const uploadedMap =
+          json && json.uploadedPhotos && typeof json.uploadedPhotos === 'object'
+            ? (json.uploadedPhotos as Record<string, string>)
+            : null;
+        if (uploadedMap && Object.keys(uploadedMap).length > 0) {
+          setData((curr) => {
+            let changed = false;
+            const nextLogs = curr.logs.map((l) => {
+              const rawUrl = uploadedMap[l.id];
+              if (!rawUrl) return l;
+              const directUrl = resolveImageUrl(rawUrl) || rawUrl;
+              if (l.photoDriveUrl === directUrl && !l.photoDataUrl) return l;
+              changed = true;
+              const nextLog: DailyLogItem = { ...l, photoDriveUrl: directUrl };
+              if (pendingPhotoLogIds.has(l.id) || l.photoDataUrl) {
+                delete nextLog.photoDataUrl;
+              }
+              return nextLog;
+            });
+            if (!changed) return curr;
+            const updated: SyncPayload = { ...curr, logs: nextLogs };
+            persistData(updated);
+            return updated;
+          });
+        }
+
         persistQueue([]);
         setSyncStatus('synced');
         setLastSyncedAt(new Date().toISOString());
@@ -800,7 +834,7 @@ export function useBabyStore() {
         }
       }
     },
-    [persistQueue]
+    [persistData, persistQueue]
   );
 
   const pullFromCloud = useCallback(

@@ -11,7 +11,11 @@ import {
   parseSupplementsInput,
   toLocalDateKey,
 } from '../utils/formatters';
-import { compressAvatarToSquareBase64 } from '../utils/imageCompress';
+import {
+  compressAvatarToSquareBase64,
+  handleDriveImageError,
+  resolveImageUrl,
+} from '../utils/imageCompress';
 
 interface BabyProfileModalProps {
   open: boolean;
@@ -50,11 +54,13 @@ export const BabyProfileModal: React.FC<BabyProfileModalProps> = ({
   const [supplementsRaw, setSupplementsRaw] = useState('寶乖亞 D3 益生菌');
   const [dailyMilkTargetMl, setDailyMilkTargetMl] = useState(780);
   const [compressing, setCompressing] = useState(false);
+  const [avatarError, setAvatarError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     setConfirmDelete(false);
+    setAvatarError(null);
     if (editingBaby) {
       setName(editingBaby.name);
       setGender(editingBaby.gender);
@@ -89,11 +95,12 @@ export const BabyProfileModal: React.FC<BabyProfileModalProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
     setCompressing(true);
+    setAvatarError(null);
     try {
       const squareBase64 = await compressAvatarToSquareBase64(file, 160, 0.75);
       setAvatarDataUrl(squareBase64);
-    } catch {
-      // ignore invalid file
+    } catch (err) {
+      setAvatarError(err instanceof Error ? err.message : '大頭照壓縮失敗，請重試');
     } finally {
       setCompressing(false);
       if (fileRef.current) fileRef.current.value = '';
@@ -175,10 +182,12 @@ export const BabyProfileModal: React.FC<BabyProfileModalProps> = ({
               onClick={() => fileRef.current?.click()}
               className="relative group focus-visible:outline-none"
             >
-              {avatarDataUrl ? (
+              {resolveImageUrl(avatarDataUrl) ? (
                 <img
-                  src={avatarDataUrl}
+                  src={resolveImageUrl(avatarDataUrl)}
                   alt="寶寶大頭貼"
+                  referrerPolicy="no-referrer"
+                  onError={handleDriveImageError}
                   className="w-22 h-22 rounded-full object-cover border-2 border-[#6B9080] shadow-sm"
                 />
               ) : (
@@ -204,18 +213,26 @@ export const BabyProfileModal: React.FC<BabyProfileModalProps> = ({
                 onClick={() => fileRef.current?.click()}
                 className="font-semibold text-theme-accent-strong hover:underline"
               >
-                {compressing ? '裁切壓縮中...' : '📷 上傳寶寶專屬大頭貼'}
+                {compressing ? '裁切壓縮中...' : '上傳寶寶專屬大頭貼'}
               </button>
               {avatarDataUrl && (
                 <button
                   type="button"
-                  onClick={() => setAvatarDataUrl(undefined)}
+                  onClick={() => {
+                    setAvatarDataUrl(undefined);
+                    setAvatarError(null);
+                  }}
                   className="text-[#9BA7A0] hover:text-[#D68C7C]"
                 >
                   移除頭像
                 </button>
               )}
             </div>
+            {avatarError && (
+              <p className="text-[11px] text-[#B85745] dark:text-[#F0A595] font-medium">
+                {avatarError}
+              </p>
+            )}
           </div>
 
           {/* Name & Gender */}

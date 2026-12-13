@@ -47,7 +47,11 @@ import {
   pad2,
   toDateTimeLocalValue,
 } from '../utils/formatters';
-import { compressImageToBase64 } from '../utils/imageCompress';
+import {
+  compressImageToBase64,
+  handleDriveImageError,
+  resolveLogPhotoUrl,
+} from '../utils/imageCompress';
 import { CustomQuickTagsView } from './CustomQuickTagsView';
 
 interface QuickEntrySheetProps {
@@ -161,6 +165,7 @@ export const QuickEntrySheet: React.FC<QuickEntrySheetProps> = ({
   const [photoDataUrl, setPhotoDataUrl] = useState<string | undefined>(undefined);
   const [photoDriveUrl, setPhotoDriveUrl] = useState<string | undefined>(undefined);
   const [compressingPhoto, setCompressingPhoto] = useState(false);
+  const [photoError, setPhotoError] = useState<string | null>(null);
 
   // Milk fields
   const [milkMethod, setMilkMethod] = useState<MilkMethod>('formula');
@@ -225,6 +230,7 @@ export const QuickEntrySheet: React.FC<QuickEntrySheetProps> = ({
     }
     setManagingTagCategory(null);
     setTempReminderPanelOpen(false);
+    setPhotoError(null);
     const now = new Date();
     const isHistoryAdd = !editingItem && selectedDateKey !== todayKey;
     const defaultLocalStr = isHistoryAdd
@@ -332,7 +338,8 @@ export const QuickEntrySheet: React.FC<QuickEntrySheetProps> = ({
   const isPastDate = !editingItem && selectedDateKey < todayKey;
   const isFutureDate = !editingItem && selectedDateKey > todayKey;
   const isNonTodayDate = isPastDate || isFutureDate;
-  const showPhotoSection = PHOTO_ENABLED_TYPES.includes(activeType) || Boolean(photoDataUrl);
+  const previewPhotoSrc = resolveLogPhotoUrl({ photoDataUrl, photoDriveUrl });
+  const showPhotoSection = PHOTO_ENABLED_TYPES.includes(activeType) || Boolean(previewPhotoSrc);
 
   const headerInfo: Record<LogType, { title: string; color: string; icon: React.ReactNode }> = {
     milk: {
@@ -391,12 +398,13 @@ export const QuickEntrySheet: React.FC<QuickEntrySheetProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
     setCompressingPhoto(true);
+    setPhotoError(null);
     try {
-      const compressed = await compressImageToBase64(file, 960, 0.72);
+      const compressed = await compressImageToBase64(file, 1080, 0.78);
       setPhotoDataUrl(compressed);
       setPhotoDriveUrl(undefined);
-    } catch {
-      // ignore invalid image
+    } catch (err) {
+      setPhotoError(err instanceof Error ? err.message : '圖片壓縮失敗，請重新選擇照片');
     } finally {
       setCompressingPhoto(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -2002,12 +2010,14 @@ export const QuickEntrySheet: React.FC<QuickEntrySheetProps> = ({
                 onChange={handlePhotoPicked}
                 className="hidden"
               />
-              {photoDataUrl ? (
+              {previewPhotoSrc ? (
                 <div className="space-y-2">
                   <div className="relative rounded-xl overflow-hidden bg-theme-bg border border-theme-border">
                     <img
-                      src={photoDataUrl}
+                      src={previewPhotoSrc}
                       alt="現場附加照片預覽"
+                      referrerPolicy="no-referrer"
+                      onError={handleDriveImageError}
                       className="w-full max-h-52 object-cover"
                     />
                     <button
@@ -2015,6 +2025,7 @@ export const QuickEntrySheet: React.FC<QuickEntrySheetProps> = ({
                       onClick={() => {
                         setPhotoDataUrl(undefined);
                         setPhotoDriveUrl(undefined);
+                        setPhotoError(null);
                       }}
                       aria-label="移除照片"
                       className="absolute top-2 right-2 w-8 h-8 rounded-full bg-black/60 text-white flex items-center justify-center"
@@ -2024,14 +2035,16 @@ export const QuickEntrySheet: React.FC<QuickEntrySheetProps> = ({
                   </div>
                   <div className="flex items-center justify-between text-[11px] text-theme-muted">
                     <span>
-                      {isCloudMode
-                        ? '已壓縮，儲存後將自動同步上傳至私人 Google Drive'
-                        : '體驗模式：已壓縮暫存於本機預覽'}
+                      {photoDriveUrl && !photoDataUrl
+                        ? '已同步至雲端 Google Drive，跨手機皆可檢視'
+                        : isCloudMode
+                          ? '已自動壓縮（最長邊 1080px），儲存後將同步上傳至 Google Drive'
+                          : '體驗模式：已壓縮暫存於本機預覽'}
                     </span>
                     <button
                       type="button"
                       onClick={() => fileInputRef.current?.click()}
-                      className="font-semibold text-theme-accent"
+                      className="font-semibold text-theme-accent shrink-0 ml-2"
                     >
                       更換照片
                     </button>
@@ -2048,9 +2061,14 @@ export const QuickEntrySheet: React.FC<QuickEntrySheetProps> = ({
                   <span>
                     {compressingPhoto
                       ? '壓縮照片中...'
-                      : '📷 附上現場照片（選填，存入私人 Google Drive）'}
+                      : '附上現場照片（選填，自動壓縮並同步至 Google Drive）'}
                   </span>
                 </button>
+              )}
+              {photoError && (
+                <p className="text-[11px] text-[#B85745] dark:text-[#F0A595] font-medium">
+                  {photoError}
+                </p>
               )}
             </div>
           )}

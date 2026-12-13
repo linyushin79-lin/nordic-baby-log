@@ -25,6 +25,7 @@ function generateKey_(prefix) {
 function setupAll() {
   const sheets = getOrCreateSheets_();
   getOrCreatePhotoFolder_();
+  fixExistingPhotosSharing();
 
   const memberSheet = sheets.memberSheet;
   if (memberSheet.getLastRow() <= 1) {
@@ -108,8 +109,47 @@ function getOrCreatePhotoFolder_() {
   return DriveApp.createFolder(DRIVE_FOLDER_NAME);
 }
 
+function normalizeDriveDisplayUrl_(rawUrl) {
+  if (!rawUrl) return '';
+  const str = String(rawUrl).trim();
+  if (!str || str.indexOf('data:') === 0) return str;
+  const pathMatch = str.match(/(?:drive\\.google\\.com\\/(?:file\\/)?d\\/|lh3\\.googleusercontent\\.com\\/d\\/)([a-zA-Z0-9_-]{15,})/i);
+  if (pathMatch && pathMatch[1]) {
+    return 'https://lh3.googleusercontent.com/d/' + pathMatch[1];
+  }
+  const qsMatch = str.match(/[?&]id=([a-zA-Z0-9_-]{15,})/);
+  if (qsMatch && qsMatch[1] && str.indexOf('drive.google.com') >= 0) {
+    return 'https://lh3.googleusercontent.com/d/' + qsMatch[1];
+  }
+  if (str.indexOf('/') === -1 && str.indexOf(':') === -1 && /^[a-zA-Z0-9_-]{20,64}$/.test(str)) {
+    return 'https://lh3.googleusercontent.com/d/' + str;
+  }
+  return str;
+}
+
+function fixExistingPhotosSharing() {
+  try {
+    const folder = getOrCreatePhotoFolder_();
+    const files = folder.getFiles();
+    while (files.hasNext()) {
+      const f = files.next();
+      try {
+        f.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+      } catch (e) {
+        // 略過無權限修改的檔案
+      }
+    }
+  } catch (err) {
+    // 若 Drive 尚未授權則略過
+  }
+}
+
 function saveBase64PhotoToDrive_(item) {
-  if (!item.photoDataUrl || item.photoDriveUrl) return item;
+  if (item.photoDriveUrl) {
+    item.photoDriveUrl = normalizeDriveDisplayUrl_(item.photoDriveUrl);
+    return item;
+  }
+  if (!item.photoDataUrl) return item;
   const match = String(item.photoDataUrl).match(/^data:(image\\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
   if (!match) return item;
   try {
@@ -121,7 +161,8 @@ function saveBase64PhotoToDrive_(item) {
     const folder = getOrCreatePhotoFolder_();
     const blob = Utilities.newBlob(bytes, mimeType, fileName);
     const file = folder.createFile(blob);
-    item.photoDriveUrl = file.getUrl();
+    file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+    item.photoDriveUrl = 'https://lh3.googleusercontent.com/d/' + file.getId();
   } catch (err) {
     // 若 Drive 尚未授權，仍保留原本資料不中斷同步
   }
@@ -179,7 +220,7 @@ function writeStateSnapshot_(stateSheet, jsonStr) {
 
 function doGet(e) {
   try {
-    const { stateSheet, memberSheet } = getOrCreateSheets_();
+    const { stateSheet, logSheet, memberSheet } = getOrCreateSheets_();
     const reqKey = e && e.parameter ? e.parameter.key : '';
     const auth = validateAccessKey_(memberSheet, reqKey);
     if (!auth.valid) {
@@ -187,6 +228,25 @@ function doGet(e) {
     }
 
     const data = readStateSnapshot_(stateSheet);
+    if (data && Array.isArray(data.logs)) {
+      // 交叉比對 DailyLogs 分頁的 photoDriveUrl，並統一轉為跨手機直連縮圖格式
+      const driveUrlById = {};
+      const logRows = logSheet.getDataRange().getValues();
+      for (let i = 1; i < logRows.length; i++) {
+        const rowId = String(logRows[i][0] || '').trim();
+        const rowPhoto = String(logRows[i][5] || '').trim();
+        if (rowId && rowPhoto) {
+          driveUrlById[rowId] = normalizeDriveDisplayUrl_(rowPhoto);
+        }
+      }
+      data.logs = data.logs.map(function (item) {
+        const resolved = normalizeDriveDisplayUrl_(item.photoDriveUrl || driveUrlById[item.id] || '');
+        if (resolved) {
+          item.photoDriveUrl = resolved;
+        }
+        return item;
+      });
+    }
     return jsonResponse_({ ok: true, member: auth.member, data: data });
   } catch (err) {
     return jsonResponse_({ ok: false, error: String(err) });
@@ -204,13 +264,18 @@ function doPost(e) {
     }
 
     const snapshot = body.snapshot;
+    const uploadedPhotos = {};
 
     if (snapshot) {
       if (Array.isArray(snapshot.logs)) {
         snapshot.logs = snapshot.logs.map(function (item) {
           const uploaded = saveBase64PhotoToDrive_(item);
-          if (uploaded && uploaded.photoDriveUrl && uploaded.photoDataUrl) {
-            delete uploaded.photoDataUrl;
+          if (uploaded && uploaded.photoDriveUrl) {
+            uploaded.photoDriveUrl = normalizeDriveDisplayUrl_(uploaded.photoDriveUrl);
+            uploadedPhotos[uploaded.id] = uploaded.photoDriveUrl;
+            if (uploaded.photoDataUrl) {
+              delete uploaded.photoDataUrl;
+            }
           }
           return uploaded;
         });
@@ -284,6 +349,12 @@ function doPost(e) {
           } else if (item.type === 'pump') {
             summary = '擠奶 ' + (item.totalMl || 0) + 'ml';
           }
+          let rawItemJson = JSON.stringify(item);
+          if (rawItemJson.length > 45000 && item.photoDataUrl) {
+            const safeCopy = Object.assign({}, item);
+            delete safeCopy.photoDataUrl;
+            rawItemJson = JSON.stringify(safeCopy);
+          }
           rows.push([
             item.id,
             item.timestamp,
@@ -291,14 +362,18 @@ function doPost(e) {
             item.caregiver || '',
             summary,
             item.photoDriveUrl || '',
-            JSON.stringify(item),
+            rawItemJson,
           ]);
         });
         logSheet.getRange(1, 1, rows.length, 7).setValues(rows);
       }
     }
 
-    return jsonResponse_({ ok: true, updatedAt: new Date().toISOString() });
+    return jsonResponse_({
+      ok: true,
+      updatedAt: new Date().toISOString(),
+      uploadedPhotos: uploadedPhotos,
+    });
   } catch (err) {
     return jsonResponse_({ ok: false, error: String(err) });
   }

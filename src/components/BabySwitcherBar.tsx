@@ -2,6 +2,7 @@ import React from 'react';
 import { Pencil, Plus } from 'lucide-react';
 import { BabyProfile } from '../types/baby';
 import { calculateBabyAge } from '../utils/formatters';
+import { handleDriveImageError, resolveImageUrl } from '../utils/imageCompress';
 
 interface BabySwitcherBarProps {
   babies: BabyProfile[];
@@ -49,10 +50,12 @@ export const BabySwitcherBar: React.FC<BabySwitcherBarProps> = ({
                 className="flex items-center gap-2 text-left min-h-[36px] focus-visible:outline-none"
                 title={isActive && canManageBabies ? '點擊編輯寶寶檔案' : `切換至 ${baby.name}`}
               >
-                {baby.avatarDataUrl ? (
+                {resolveImageUrl(baby.avatarDataUrl) ? (
                   <img
-                    src={baby.avatarDataUrl}
+                    src={resolveImageUrl(baby.avatarDataUrl)}
                     alt={baby.name}
+                    referrerPolicy="no-referrer"
+                    onError={handleDriveImageError}
                     className="w-8 h-8 rounded-full object-cover border border-theme-border shrink-0"
                   />
                 ) : (

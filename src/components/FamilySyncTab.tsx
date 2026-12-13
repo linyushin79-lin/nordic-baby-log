@@ -43,6 +43,7 @@ import {
   ViewDaysLimit,
 } from '../types/baby';
 import { calculateBabyAge, formatTimeHM } from '../utils/formatters';
+import { handleDriveImageError, resolveImageUrl } from '../utils/imageCompress';
 import { PWAInstallButton } from './PWAInstallButton';
 import { ThemePaletteSelector } from './ThemePaletteSelector';
 
@@ -571,10 +572,12 @@ export const FamilySyncTab: React.FC<FamilySyncTabProps> = ({
         </div>
 
         <div className="flex items-center gap-3.5">
-          {profile.avatarDataUrl ? (
+          {resolveImageUrl(profile.avatarDataUrl) ? (
             <img
-              src={profile.avatarDataUrl}
+              src={resolveImageUrl(profile.avatarDataUrl)}
               alt={profile.name}
+              referrerPolicy="no-referrer"
+              onError={handleDriveImageError}
               className="w-14 h-14 rounded-full object-cover border-2 border-[#6B9080] shrink-0"
             />
           ) : (

@@ -50,6 +50,7 @@ import {
   generateHandoverSummary,
   toLocalDateKey,
 } from '../utils/formatters';
+import { handleDriveImageError, resolveLogPhotoUrl } from '../utils/imageCompress';
 import { DateNavigatorBar } from './DateNavigatorBar';
 import { HandoverPinCard } from './HandoverPinCard';
 import {
@@ -254,23 +255,30 @@ const TimelineRow: React.FC<{
 
       {/* Right Side: Optional Photo Thumbnail + Caregiver Capsule Tag + Standalone Trash Icon */}
       <div className="flex items-center gap-2 shrink-0">
-        {item.photoDataUrl && (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onPreviewPhoto(item.photoDataUrl!);
-            }}
-            aria-label="檢視附加照片"
-            className="w-10 h-10 rounded-xl overflow-hidden border border-theme-border shrink-0 active:scale-95 transition-transform"
-          >
-            <img
-              src={item.photoDataUrl}
-              alt="紀錄現場照片"
-              className="w-full h-full object-cover"
-            />
-          </button>
-        )}
+        {(() => {
+          const displayPhotoSrc = resolveLogPhotoUrl(item);
+          if (!displayPhotoSrc) return null;
+          return (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onPreviewPhoto(displayPhotoSrc);
+              }}
+              aria-label="檢視附加照片"
+              className="w-10 h-10 rounded-xl overflow-hidden border border-theme-border shrink-0 active:scale-95 transition-transform"
+            >
+              <img
+                src={displayPhotoSrc}
+                alt="紀錄現場照片"
+                loading="lazy"
+                referrerPolicy="no-referrer"
+                onError={handleDriveImageError}
+                className="w-full h-full object-cover"
+              />
+            </button>
+          );
+        })()}
 
         <span
           className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border whitespace-nowrap ${CAREGIVER_CAPSULE_CLASS(
@@ -1720,6 +1728,8 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
             <img
               src={lightboxPhoto}
               alt="寶寶照顧現場照片大圖"
+              referrerPolicy="no-referrer"
+              onError={handleDriveImageError}
               className="w-full max-h-[75vh] object-contain rounded-2xl shadow-2xl"
             />
           </div>

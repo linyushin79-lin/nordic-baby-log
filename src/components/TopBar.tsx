@@ -17,6 +17,7 @@ interface TopBarProps {
   caregiver: string;
   isInviteMode: boolean;
   currentRole: MemberRole;
+  isCloudMode: boolean;
   syncStatus: SyncStatus;
   offlineQueueCount: number;
   themeMode: ThemeMode;
@@ -25,6 +26,7 @@ interface TopBarProps {
   onCycleTheme: () => void;
   onOpenThemePicker: () => void;
   onSyncBadgeClick: () => void;
+  onManualRefresh: () => void;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
@@ -32,6 +34,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   caregiver,
   isInviteMode,
   currentRole,
+  isCloudMode,
   syncStatus,
   offlineQueueCount,
   themeMode,
@@ -40,6 +43,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onCycleTheme,
   onOpenThemePicker,
   onSyncBadgeClick,
+  onManualRefresh,
 }) => {
   const age = calculateBabyAge(profile.birthDate);
 
@@ -136,6 +140,20 @@ export const TopBar: React.FC<TopBarProps> = ({
               {syncMeta.icon}
               <span>{syncMeta.label}</span>
             </span>
+          )}
+          {isCloudMode && (
+            <button
+              type="button"
+              onClick={onManualRefresh}
+              disabled={syncStatus === 'syncing'}
+              title="立即重新整理最新雲端資料"
+              aria-label="立即重新整理最新雲端資料"
+              className="inline-flex items-center justify-center w-6 h-6 rounded-lg bg-theme-card border border-theme-border text-theme-accent-strong hover:bg-theme-hover active:scale-90 transition-all disabled:opacity-50 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-theme-accent"
+            >
+              <RefreshCw
+                className={`w-3 h-3 ${syncStatus === 'syncing' ? 'animate-spin' : ''}`}
+              />
+            </button>
           )}
         </div>
       </div>

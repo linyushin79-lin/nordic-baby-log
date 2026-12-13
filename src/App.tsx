@@ -233,6 +233,7 @@ export default function App() {
           caregiver={store.caregiver}
           isInviteMode={store.isInviteMode}
           currentRole={store.currentRole}
+          isCloudMode={store.isCloudMode}
           syncStatus={store.syncStatus}
           offlineQueueCount={store.offlineQueueCount}
           themeMode={themeMode}
@@ -241,6 +242,10 @@ export default function App() {
           onCycleTheme={cycleThemeMode}
           onOpenThemePicker={() => setThemePickerOpen(true)}
           onSyncBadgeClick={() => setActiveTab('family')}
+          onManualRefresh={async () => {
+            const res = await store.pullFromCloud();
+            showToast(res.ok ? '已強制拉取最新雲端資料' : res.message);
+          }}
         />
 
         {/* Top Multi-Baby Capsule Switcher */}

@@ -434,6 +434,18 @@ export function useBabyStore() {
   const syncKeyRef = useRef(syncKey);
   syncKeyRef.current = syncKey;
 
+  const offlineQueueRef = useRef(offlineQueue);
+  offlineQueueRef.current = offlineQueue;
+
+  const isSyncingRef = useRef(false);
+  const pendingPushSnapshotRef = useRef<{
+    snapshot: SyncPayload;
+    urlOverride?: string;
+    keyOverride?: string;
+  } | null>(null);
+  const mutationEpochRef = useRef(0);
+  const lastBackgroundPullAtRef = useRef(0);
+
   const babies = useMemo(() => data.babies || [data.profile], [data.babies, data.profile]);
   const primaryBabyId = babies[0].id;
 
@@ -607,6 +619,13 @@ export function useBabyStore() {
         return false;
       }
 
+      // Strict In-flight Lock: never stack concurrent fetches; coalesce latest write for after unlock
+      if (isSyncingRef.current) {
+        pendingPushSnapshotRef.current = { snapshot, urlOverride, keyOverride };
+        return false;
+      }
+
+      isSyncingRef.current = true;
       setSyncStatus('syncing');
       setSyncError(null);
       try {
@@ -637,6 +656,19 @@ export function useBabyStore() {
         setSyncStatus('offline_pending');
         setSyncError(err instanceof Error ? err.message : '無法連線至 Google 試算表');
         return false;
+      } finally {
+        isSyncingRef.current = false;
+        const nextPending = pendingPushSnapshotRef.current;
+        if (nextPending) {
+          pendingPushSnapshotRef.current = null;
+          queueMicrotask(() => {
+            void pushSnapshotToCloud(
+              nextPending.snapshot,
+              nextPending.urlOverride,
+              nextPending.keyOverride
+            );
+          });
+        }
       }
     },
     [persistQueue]
@@ -645,8 +677,10 @@ export function useBabyStore() {
   const pullFromCloud = useCallback(
     async (
       urlOverride?: string,
-      keyOverride?: string
+      keyOverride?: string,
+      options?: { silent?: boolean }
     ): Promise<{ ok: boolean; message: string }> => {
+      const silent = Boolean(options?.silent);
       const targetUrl = (urlOverride ?? gasUrlRef.current).trim();
       const targetKey = (keyOverride ?? syncKeyRef.current).trim();
       if (!isValidGasUrl(targetUrl)) {
@@ -654,17 +688,35 @@ export function useBabyStore() {
       }
 
       if (!navigator.onLine) {
-        setSyncStatus('offline_pending');
+        if (!silent) {
+          setSyncStatus('offline_pending');
+        }
         return { ok: false, message: '目前處於離線狀態，無法拉取雲端資料' };
       }
 
-      setSyncStatus('syncing');
-      setSyncError(null);
+      // Strict In-flight Lock: skip overlapping pull while any pull/push is already in progress
+      if (isSyncingRef.current) {
+        return {
+          ok: true,
+          message: silent ? '同步進行中，略過本次輪詢' : '雲端同步進行中，請稍候',
+        };
+      }
+
+      const startedEpoch = mutationEpochRef.current;
+      isSyncingRef.current = true;
+      if (!silent) {
+        setSyncStatus('syncing');
+        setSyncError(null);
+      }
+
+      let shouldInitPushAfterUnlock = false;
+
       try {
         const fetchUrl = new URL(targetUrl);
         if (targetKey) {
           fetchUrl.searchParams.set('key', targetKey);
         }
+        fetchUrl.searchParams.set('_t', String(Date.now()));
         const res = await fetch(fetchUrl.toString(), { method: 'GET' });
         if (!res.ok) {
           throw new Error(`HTTP ${res.status}`);
@@ -674,26 +726,58 @@ export function useBabyStore() {
           throw new Error(json?.error || '回傳格式錯誤，請確認 GAS 程式碼與金鑰');
         }
 
+        // Guard against overwriting newer local edits made while this GET was in flight
+        if (mutationEpochRef.current !== startedEpoch || pendingPushSnapshotRef.current) {
+          return { ok: true, message: '偵測到本機有較新變更，已保留最新紀錄' };
+        }
+
         if (json.data && json.data.profile && Array.isArray(json.data.logs)) {
           const cloudData = normalizePayload(json.data as SyncPayload);
-          setData(cloudData);
-          persistData(cloudData);
-          persistQueue([]);
+          const hasChanged = JSON.stringify(cloudData) !== JSON.stringify(dataRef.current);
+          if (hasChanged) {
+            setData(cloudData);
+            persistData(cloudData);
+          }
+          if (offlineQueueRef.current.length > 0) {
+            persistQueue([]);
+          }
           setSyncStatus('synced');
           setLastSyncedAt(new Date().toISOString());
+          setSyncError(null);
           return { ok: true, message: '連線成功，已同步最新雲端紀錄！' };
         } else {
-          const pushed = await pushSnapshotToCloud(dataRef.current, targetUrl, targetKey);
-          if (pushed) {
-            return { ok: true, message: '連線成功，已將目前資料初始化寫入新試算表！' };
+          if (silent) {
+            setSyncStatus('synced');
+            setLastSyncedAt(new Date().toISOString());
+            return { ok: true, message: '雲端尚無資料' };
           }
-          return { ok: false, message: '試算表讀取成功，但初始化寫入失敗' };
+          shouldInitPushAfterUnlock = true;
+          return { ok: true, message: '試算表讀取成功，正在初始化寫入...' };
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : '連線測試失敗，請確認部署權限為「所有人」';
-        setSyncStatus('error');
-        setSyncError(msg);
+        if (!silent) {
+          setSyncStatus('error');
+          setSyncError(msg);
+        }
         return { ok: false, message: msg };
+      } finally {
+        isSyncingRef.current = false;
+        const nextPending = pendingPushSnapshotRef.current;
+        if (nextPending) {
+          pendingPushSnapshotRef.current = null;
+          queueMicrotask(() => {
+            void pushSnapshotToCloud(
+              nextPending.snapshot,
+              nextPending.urlOverride,
+              nextPending.keyOverride
+            );
+          });
+        } else if (shouldInitPushAfterUnlock) {
+          queueMicrotask(() => {
+            void pushSnapshotToCloud(dataRef.current, targetUrl, targetKey);
+          });
+        }
       }
     },
     [persistData, persistQueue, pushSnapshotToCloud]
@@ -716,8 +800,77 @@ export function useBabyStore() {
     }
   }, [isOnline, offlineQueue.length, pushSnapshotToCloud]);
 
+  // Foreground-only 20s Auto-Polling (pauses completely when hidden/locked) & Wake-Up (visibilitychange / focus) Silent Sync
+  useEffect(() => {
+    if (!isValidGasUrl(gasUrl) || !isOnline) return;
+
+    let intervalId: number | null = null;
+
+    const triggerBackgroundSync = (bypassCooldown: boolean) => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      if (!navigator.onLine || !isValidGasUrl(gasUrlRef.current)) return;
+      if (isSyncingRef.current) return;
+
+      const now = Date.now();
+      if (!bypassCooldown && now - lastBackgroundPullAtRef.current < 2500) return;
+      lastBackgroundPullAtRef.current = now;
+
+      // Priority: flush offline pending queue first so un-uploaded local records are never overwritten
+      if (offlineQueueRef.current.length > 0) {
+        void pushSnapshotToCloud(dataRef.current);
+      } else {
+        void pullFromCloud(undefined, undefined, { silent: true });
+      }
+    };
+
+    const stopPolling = () => {
+      if (intervalId !== null) {
+        window.clearInterval(intervalId);
+        intervalId = null;
+      }
+    };
+
+    const startPolling = () => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      if (!navigator.onLine) return;
+      stopPolling();
+      intervalId = window.setInterval(() => {
+        triggerBackgroundSync(true);
+      }, 20_000);
+    };
+
+    startPolling();
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        triggerBackgroundSync(false);
+        startPolling();
+      } else {
+        // Screen locked or switched to another app -> pause timer completely to save battery & API quota
+        stopPolling();
+      }
+    };
+
+    const handleFocus = () => {
+      triggerBackgroundSync(false);
+      if (intervalId === null) {
+        startPolling();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('focus', handleFocus);
+
+    return () => {
+      stopPolling();
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('focus', handleFocus);
+    };
+  }, [gasUrl, isOnline, pullFromCloud, pushSnapshotToCloud]);
+
   const commitMutation = useCallback(
     (updater: (prev: SyncPayload) => SyncPayload) => {
+      mutationEpochRef.current += 1;
       const next: SyncPayload = {
         ...updater(dataRef.current),
         updatedAt: new Date().toISOString(),

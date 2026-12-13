@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Bell,
   Check,
@@ -125,6 +125,9 @@ export const NextFeedReminderModal: React.FC<NextFeedReminderModalProps> = ({
   );
   const [testFeedback, setTestFeedback] = useState<string | null>(null);
 
+  const profileRef = useRef(profile);
+  profileRef.current = profile;
+
   const configuredSupplements =
     profile.dailySupplements && profile.dailySupplements.length > 0
       ? profile.dailySupplements
@@ -132,27 +135,30 @@ export const NextFeedReminderModal: React.FC<NextFeedReminderModalProps> = ({
 
   useEffect(() => {
     if (!open) return;
+    const currentProfile = profileRef.current;
     setActiveTab(initialTab);
     const clamped = Math.min(
       8,
-      Math.max(2, Math.round((profile.feedingIntervalHours || 3) * 2) / 2)
+      Math.max(2, Math.round((currentProfile.feedingIntervalHours || 3) * 2) / 2)
     );
     setIntervalHours(clamped);
-    if (profile.feedReminderEnabled === false) {
+    if (currentProfile.feedReminderEnabled === false) {
       setTimingKey('off');
     } else {
       const mins =
-        profile.feedPrepReminderMinutes !== undefined ? profile.feedPrepReminderMinutes : 10;
+        currentProfile.feedPrepReminderMinutes !== undefined
+          ? currentProfile.feedPrepReminderMinutes
+          : 10;
       setTimingKey(String(mins) as ReminderTimingKey);
     }
 
     const nextSupps: Record<string, SupplementReminderItem> = {};
     const list =
-      profile.dailySupplements && profile.dailySupplements.length > 0
-        ? profile.dailySupplements
+      currentProfile.dailySupplements && currentProfile.dailySupplements.length > 0
+        ? currentProfile.dailySupplements
         : ['寶乖亞 D3 益生菌'];
     list.forEach((name) => {
-      const existing = profile.supplementReminders?.[name];
+      const existing = currentProfile.supplementReminders?.[name];
       nextSupps[name] = {
         enabled: Boolean(existing?.enabled),
         timeHHMM: existing?.timeHHMM || '10:00',
@@ -160,7 +166,7 @@ export const NextFeedReminderModal: React.FC<NextFeedReminderModalProps> = ({
     });
     setSuppReminders(nextSupps);
 
-    const tr = profile.tempReminder;
+    const tr = currentProfile.tempReminder;
     setTempEnabled(Boolean(tr?.enabled));
     setTempMode(tr?.mode === 'vaccine_4h' ? 'vaccine_4h' : 'daily');
     setTempTimes(
@@ -169,7 +175,7 @@ export const NextFeedReminderModal: React.FC<NextFeedReminderModalProps> = ({
     setVaccineStartedAt(tr?.vaccineStartedAt);
     setNotifPerm(getNotificationPermissionState());
     setTestFeedback(null);
-  }, [open, initialTab, profile]);
+  }, [open, initialTab]);
 
   if (!open) return null;
 

@@ -1,0 +1,118 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme inline {
+  --color-theme-outer: var(--theme-outer);
+  --color-theme-bg: var(--theme-bg);
+  --color-theme-card: var(--theme-card);
+  --color-theme-soft: var(--theme-soft);
+  --color-theme-hover: var(--theme-hover);
+  --color-theme-border: var(--theme-border);
+  --color-theme-text: var(--theme-text);
+  --color-theme-muted: var(--theme-muted);
+  --color-theme-accent: var(--theme-accent);
+  --color-theme-accent-strong: var(--theme-accent-strong);
+}
+
+@layer base {
+  :root {
+    --theme-outer: #EDF2EE;
+    --theme-bg: #F6F8F5;
+    --theme-card: #FFFFFF;
+    --theme-soft: #E9EFEA;
+    --theme-hover: #F1F5F2;
+    --theme-border: #E5EBE6;
+    --theme-text: #2F3E36;
+    --theme-muted: #64746B;
+    --theme-accent: #6B9080;
+    --theme-accent-strong: #4B7563;
+
+    --nordic-bg: #F6F8F5;
+    --nordic-card: #FFFFFF;
+    --nordic-border: #E5EBE6;
+    --nordic-text: #2F3E36;
+    --nordic-muted: #64746B;
+    --nordic-milk: #E09F67;
+    --nordic-sleep: #6D8EA0;
+    --nordic-diaper: #6B9080;
+    --nordic-health: #D68C7C;
+    font-family: 'Plus Jakarta Sans', 'Noto Sans TC', -apple-system, BlinkMacSystemFont, sans-serif;
+  }
+
+  .dark {
+    --theme-outer: #0E1412;
+    --theme-bg: #141C1A;
+    --theme-card: #1E2926;
+    --theme-soft: #182220;
+    --theme-hover: #263530;
+    --theme-border: #2D3D38;
+    --theme-text: #E8ECE9;
+    --theme-muted: #9BA7A0;
+    --theme-accent: #6B9080;
+    --theme-accent-strong: #9EC4B3;
+
+    --nordic-bg: #141C1A;
+    --nordic-card: #1E2926;
+    --nordic-border: #2D3D38;
+    --nordic-text: #E8ECE9;
+    --nordic-muted: #9BA7A0;
+    --nordic-milk: #D89D6A;
+    --nordic-sleep: #80A2B5;
+    --nordic-diaper: #7FA393;
+    --nordic-health: #D99586;
+  }
+
+  body {
+    font-family: 'Plus Jakarta Sans', 'Noto Sans TC', -apple-system, BlinkMacSystemFont, sans-serif;
+    -webkit-tap-highlight-color: transparent;
+    background-color: var(--theme-outer);
+    color: var(--theme-text);
+  }
+
+  .dark body {
+    letter-spacing: 0.01em;
+  }
+}
+
+.font-num {
+  font-family: 'Plus Jakarta Sans', 'JetBrains Mono', monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+/* Custom subtle range slider for milk ml adjustment */
+input[type='range'].nordic-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--theme-border);
+  outline: none;
+}
+
+input[type='range'].nordic-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: #E09F67;
+  border: 3px solid var(--theme-card);
+  box-shadow: 0 2px 6px rgba(47, 62, 54, 0.22);
+  cursor: pointer;
+}
+
+.dark input[type='range'].nordic-slider::-webkit-slider-thumb {
+  background: #D89D6A;
+  border-color: var(--theme-card);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

@@ -1,0 +1,1295 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createDemoData } from '../data/demoData';
+import { DEFAULT_QUICK_TAGS } from '../data/quickTagsDefaults';
+import { DEFAULT_TAIWAN_VACCINES } from '../data/taiwanVaccines';
+import {
+  ActiveSleepSession,
+  BabyProfile,
+  DailyLogItem,
+  FamilyMember,
+  GrowthRecord,
+  HandoverNoteEntry,
+  InviteSession,
+  MedicalRecord,
+  MemberRole,
+  OfflineQueueItem,
+  QuickTagCategory,
+  SyncPayload,
+  SyncStatus,
+  VaccineRecord,
+  ViewDaysLimit,
+} from '../types/baby';
+import { shiftDateKey, toLocalDateKey } from '../utils/formatters';
+import { useOnlineStatus } from './useOnlineStatus';
+
+const STORAGE_KEYS = {
+  DATA: 'nordic_baby_data_v1',
+  GAS_URL: 'nordic_baby_gas_url_v1',
+  SYNC_KEY: 'nordic_baby_sync_key_v1',
+  GEMINI_KEY: 'nordic_baby_gemini_key_v1',
+  CAREGIVER: 'nordic_baby_caregiver_v1',
+  CUSTOM_CAREGIVERS: 'nordic_baby_custom_caregivers_v1',
+  OFFLINE_QUEUE: 'nordic_baby_offline_queue_v1',
+  ACTIVE_SLEEP: 'nordic_baby_active_sleep_v1',
+  ACTIVE_BABY_ID: 'nordic_baby_active_baby_id_v1',
+  INVITE_SESSION: 'nordic_baby_invite_session_v1',
+};
+
+function safeReadJson<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+export function isValidGasUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+export function generateInviteToken(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const bytes = new Uint8Array(8);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+  return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function normalizeBabyProfile(raw: Partial<BabyProfile>, fallbackId: string): BabyProfile {
+  const rawInterval = typeof raw.feedingIntervalHours === 'number' ? raw.feedingIntervalHours : 3;
+  const clampedInterval = Math.min(8, Math.max(1.5, Math.round(rawInterval * 2) / 2));
+  const rawPrep = raw.feedPrepReminderMinutes;
+  const feedPrepReminderMinutes =
+    rawPrep === 0 || rawPrep === 10 || rawPrep === 15 || rawPrep === 20 ? rawPrep : 10;
+
+  const dailySupplements =
+    Array.isArray(raw.dailySupplements) && raw.dailySupplements.length > 0
+      ? raw.dailySupplements
+      : ['寶乖亞 D3 益生菌'];
+
+  const rawSuppReminders =
+    raw.supplementReminders && typeof raw.supplementReminders === 'object'
+      ? raw.supplementReminders
+      : {};
+  const supplementReminders: Record<string, { enabled: boolean; timeHHMM: string }> = {};
+  Object.entries(rawSuppReminders).forEach(([k, v]) => {
+    if (v && typeof v === 'object') {
+      supplementReminders[k] = {
+        enabled: Boolean(v.enabled),
+        timeHHMM: typeof v.timeHHMM === 'string' && /^\d{2}:\d{2}$/.test(v.timeHHMM) ? v.timeHHMM : '10:00',
+      };
+    }
+  });
+
+  const rawTemp = raw.tempReminder;
+  const normalizedTempTimes =
+    rawTemp && Array.isArray(rawTemp.times)
+      ? rawTemp.times.filter((t) => typeof t === 'string' && /^\d{2}:\d{2}$/.test(t)).slice(0, 2)
+      : [];
+  const tempReminder = {
+    enabled: Boolean(rawTemp?.enabled),
+    mode: rawTemp?.mode === 'vaccine_4h' ? ('vaccine_4h' as const) : ('daily' as const),
+    times: normalizedTempTimes.length > 0 ? normalizedTempTimes : ['09:00', '19:00'],
+    vaccineStartedAt:
+      typeof rawTemp?.vaccineStartedAt === 'string' ? rawTemp.vaccineStartedAt : undefined,
+  };
+
+  return {
+    id: raw.id || fallbackId,
+    name: raw.name || '小知知',
+    gender: raw.gender === 'boy' ? 'boy' : 'girl',
+    birthDate: raw.birthDate || '2026-11-24',
+    avatarDataUrl: raw.avatarDataUrl,
+    feedingIntervalHours: clampedInterval,
+    feedReminderEnabled: raw.feedReminderEnabled !== false,
+    feedPrepReminderMinutes,
+    dailySupplements,
+    supplementReminders,
+    tempReminder,
+    dailyMilkTargetMl: typeof raw.dailyMilkTargetMl === 'number' ? raw.dailyMilkTargetMl : 780,
+  };
+}
+
+function defaultMembersList(): FamilyMember[] {
+  const nowIso = new Date().toISOString();
+  return [
+    {
+      id: 'mem-mom',
+      name: '媽媽',
+      role: 'admin',
+      status: 'active',
+      viewDaysLimit: null,
+      token: 'adm-mom-9f3a8c',
+      adminNote: '主要管理員',
+      createdAt: nowIso,
+    },
+    {
+      id: 'mem-dad',
+      name: '爸爸',
+      role: 'admin',
+      status: 'active',
+      viewDaysLimit: null,
+      token: 'adm-dad-4b7e2d',
+      adminNote: '夜奶主力管理員',
+      createdAt: nowIso,
+    },
+    {
+      id: 'mem-nanny',
+      name: '陳保母',
+      role: 'collaborator',
+      status: 'active',
+      viewDaysLimit: 7,
+      token: 'col-nanny-7k2p9x',
+      adminNote: '週一至週五日托照顧（08:30–18:00）',
+      createdAt: nowIso,
+    },
+  ];
+}
+
+function normalizePayload(raw: SyncPayload): SyncPayload {
+  const primaryId = raw.profile?.id || raw.babies?.[0]?.id || 'baby-demo-1';
+  const normalizedProfile = normalizeBabyProfile(raw.profile || {}, primaryId);
+
+  const babies: BabyProfile[] =
+    Array.isArray(raw.babies) && raw.babies.length > 0
+      ? raw.babies.map((b, i) => normalizeBabyProfile(b, i === 0 ? primaryId : `baby-${i + 1}`))
+      : [normalizedProfile];
+
+  const firstBabyId = babies[0].id;
+  const members: FamilyMember[] =
+    Array.isArray(raw.members) && raw.members.length > 0 ? raw.members : defaultMembersList();
+
+  const defaultNote =
+    raw.handoverNote !== undefined
+      ? raw.handoverNote
+      : '微紅屁屁請盡量水洗並擦屁屁膏，早晚交接辛苦了！';
+
+  const handoverNotesByBaby: Record<string, HandoverNoteEntry> = {
+    ...(raw.handoverNotesByBaby || {}),
+  };
+  if (!handoverNotesByBaby[firstBabyId]) {
+    handoverNotesByBaby[firstBabyId] = {
+      note: defaultNote,
+      updatedBy: raw.handoverNoteUpdatedBy || '媽媽',
+      updatedAt: raw.handoverNoteUpdatedAt,
+    };
+  }
+
+  const vaccinesByBaby: Record<string, VaccineRecord[]> = {
+    ...(raw.vaccinesByBaby || {}),
+  };
+  if (!vaccinesByBaby[firstBabyId]) {
+    vaccinesByBaby[firstBabyId] =
+      Array.isArray(raw.vaccines) && raw.vaccines.length > 0
+        ? raw.vaccines
+        : DEFAULT_TAIWAN_VACCINES.map((v) => ({ ...v }));
+  }
+
+  return {
+    ...raw,
+    profile: babies[0],
+    babies,
+    members,
+    handoverNote: handoverNotesByBaby[firstBabyId].note,
+    handoverNoteUpdatedBy: handoverNotesByBaby[firstBabyId].updatedBy,
+    handoverNoteUpdatedAt: handoverNotesByBaby[firstBabyId].updatedAt,
+    handoverNotesByBaby,
+    vaccines: vaccinesByBaby[firstBabyId],
+    vaccinesByBaby,
+  };
+}
+
+export interface ParsedInviteLink {
+  apiUrl: string | null;
+  accessKey: string | null;
+  session: InviteSession | null;
+}
+
+export function parseInviteLinkString(rawInput: string): ParsedInviteLink {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return { apiUrl: null, accessKey: null, session: null };
+
+  // Extract first http(s) URL if user pasted a full LINE message containing extra text
+  const urlMatch = trimmed.match(/https?:\/\/[^\s]+/i);
+  const candidate = urlMatch ? urlMatch[0] : trimmed;
+
+  try {
+    const parsed = new URL(candidate);
+    const params = parsed.searchParams;
+    const apiUrl = (params.get('api') || params.get('syncUrl') || '').trim() || null;
+    const accessKey = (params.get('key') || params.get('token') || '').trim() || null;
+    const memberId = (params.get('memberId') || '').trim();
+    const fallbackName = params.get('name')?.trim() || undefined;
+    const rawRole = params.get('role');
+    const fallbackRole: MemberRole | undefined =
+      rawRole === 'admin' || rawRole === 'collaborator' ? rawRole : undefined;
+    const rawDays = params.get('days');
+    const fallbackDays: ViewDaysLimit =
+      rawDays === '7' ? 7 : rawDays === '30' ? 30 : null;
+
+    const session: InviteSession | null =
+      memberId && accessKey
+        ? {
+            memberId,
+            token: accessKey,
+            fallbackName,
+            fallbackRole,
+            fallbackDays,
+          }
+        : null;
+
+    // Fallback: if user pasted a direct GAS script URL without query params
+    if (!apiUrl && parsed.hostname.includes('script.google.com')) {
+      return { apiUrl: candidate, accessKey, session };
+    }
+
+    return { apiUrl, accessKey, session };
+  } catch {
+    return { apiUrl: null, accessKey: null, session: null };
+  }
+}
+
+function readInviteParamsFromUrl(): {
+  session: InviteSession | null;
+  syncUrl: string | null;
+  syncKey: string | null;
+} {
+  if (typeof window === 'undefined') return { session: null, syncUrl: null, syncKey: null };
+  const parsed = parseInviteLinkString(window.location.href);
+  return {
+    session: parsed.session,
+    syncUrl: parsed.apiUrl,
+    syncKey: parsed.accessKey,
+  };
+}
+
+export function useBabyStore() {
+  const isOnline = useOnlineStatus();
+
+  // Check URL query params for invite-link auto-login once during initialization
+  const initialUrlInvite = useMemo(() => readInviteParamsFromUrl(), []);
+
+  const [data, setData] = useState<SyncPayload>(() => {
+    const saved = safeReadJson<SyncPayload | null>(STORAGE_KEYS.DATA, null);
+    let savedGas = '';
+    try {
+      savedGas = localStorage.getItem(STORAGE_KEYS.GAS_URL) || '';
+    } catch {
+      // ignore
+    }
+    const isUntouchedLegacyDemo =
+      saved &&
+      !isValidGasUrl(savedGas) &&
+      saved.profile?.id === 'baby-demo-1' &&
+      saved.profile?.name === '小栗子' &&
+      (!saved.babies || saved.babies.length === 1);
+
+    if (saved && saved.profile && Array.isArray(saved.logs) && !isUntouchedLegacyDemo) {
+      const normalized = normalizePayload(saved);
+      if (!isValidGasUrl(savedGas)) {
+        const upgradeDemoSupps = (b: BabyProfile): BabyProfile => {
+          const isOldDefault =
+            b.id === 'baby-demo-1' &&
+            b.dailySupplements.length === 2 &&
+            b.dailySupplements[0] === '維生素 D3' &&
+            b.dailySupplements[1] === '益生菌' &&
+            (!b.supplementReminders || Object.keys(b.supplementReminders).length === 0);
+          if (!isOldDefault) return b;
+          return {
+            ...b,
+            dailySupplements: ['寶乖亞 D3 益生菌'],
+            supplementReminders: {
+              '寶乖亞 D3 益生菌': { enabled: false, timeHHMM: '10:00' },
+            },
+          };
+        };
+        const upgradedBabies = (normalized.babies || [normalized.profile]).map(upgradeDemoSupps);
+        return {
+          ...normalized,
+          profile: upgradedBabies[0],
+          babies: upgradedBabies,
+        };
+      }
+      return normalized;
+    }
+    const demo = normalizePayload(createDemoData());
+    try {
+      localStorage.setItem(STORAGE_KEYS.DATA, JSON.stringify(demo));
+    } catch {
+      // ignore storage quota errors
+    }
+    return demo;
+  });
+
+  const [gasUrl, setGasUrlState] = useState<string>(() => {
+    if (initialUrlInvite.syncUrl && isValidGasUrl(initialUrlInvite.syncUrl)) {
+      try {
+        localStorage.setItem(STORAGE_KEYS.GAS_URL, initialUrlInvite.syncUrl);
+      } catch {
+        // ignore
+      }
+      return initialUrlInvite.syncUrl;
+    }
+    try {
+      return localStorage.getItem(STORAGE_KEYS.GAS_URL) || '';
+    } catch {
+      return '';
+    }
+  });
+
+  const [syncKey, setSyncKeyState] = useState<string>(() => {
+    if (initialUrlInvite.syncKey) {
+      try {
+        localStorage.setItem(STORAGE_KEYS.SYNC_KEY, initialUrlInvite.syncKey);
+      } catch {
+        // ignore
+      }
+      return initialUrlInvite.syncKey;
+    }
+    try {
+      return localStorage.getItem(STORAGE_KEYS.SYNC_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
+
+  const [geminiApiKey, setGeminiApiKeyState] = useState<string>(() => {
+    try {
+      return localStorage.getItem(STORAGE_KEYS.GEMINI_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
+
+  const [inviteSession, setInviteSessionState] = useState<InviteSession | null>(() => {
+    if (initialUrlInvite.session) {
+      try {
+        localStorage.setItem(
+          STORAGE_KEYS.INVITE_SESSION,
+          JSON.stringify(initialUrlInvite.session)
+        );
+      } catch {
+        // ignore
+      }
+      return initialUrlInvite.session;
+    }
+    return safeReadJson<InviteSession | null>(STORAGE_KEYS.INVITE_SESSION, null);
+  });
+
+  const [activeBabyId, setActiveBabyIdState] = useState<string>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEYS.ACTIVE_BABY_ID);
+      if (saved) return saved;
+    } catch {
+      // ignore
+    }
+    return 'baby-demo-1';
+  });
+
+  const [caregiver, setCaregiverState] = useState<string>(() => {
+    try {
+      return localStorage.getItem(STORAGE_KEYS.CAREGIVER) || '媽媽';
+    } catch {
+      return '媽媽';
+    }
+  });
+
+  const [customCaregivers, setCustomCaregiversState] = useState<string[]>(() =>
+    safeReadJson<string[]>(STORAGE_KEYS.CUSTOM_CAREGIVERS, [])
+  );
+
+  const [offlineQueue, setOfflineQueue] = useState<OfflineQueueItem[]>(() =>
+    safeReadJson<OfflineQueueItem[]>(STORAGE_KEYS.OFFLINE_QUEUE, [])
+  );
+
+  const [activeSleep, setActiveSleepState] = useState<ActiveSleepSession | null>(() =>
+    safeReadJson<ActiveSleepSession | null>(STORAGE_KEYS.ACTIVE_SLEEP, null)
+  );
+
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>(() => {
+    if (!isValidGasUrl(gasUrl)) return 'demo';
+    const queue = safeReadJson<OfflineQueueItem[]>(STORAGE_KEYS.OFFLINE_QUEUE, []);
+    return queue.length > 0 ? 'offline_pending' : 'synced';
+  });
+
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
+
+  const dataRef = useRef(data);
+  dataRef.current = data;
+
+  const gasUrlRef = useRef(gasUrl);
+  gasUrlRef.current = gasUrl;
+
+  const syncKeyRef = useRef(syncKey);
+  syncKeyRef.current = syncKey;
+
+  const babies = useMemo(() => data.babies || [data.profile], [data.babies, data.profile]);
+  const primaryBabyId = babies[0].id;
+
+  const activeBaby = useMemo(() => {
+    return babies.find((b) => b.id === activeBabyId) || babies[0];
+  }, [babies, activeBabyId]);
+
+  const members = useMemo(() => data.members || [], [data.members]);
+
+  const quickTags = useMemo<Record<QuickTagCategory, string[]>>(() => {
+    const custom = data.customQuickTags || {};
+    return {
+      milk_brand: custom.milk_brand ?? DEFAULT_QUICK_TAGS.milk_brand,
+      milk_note: custom.milk_note ?? DEFAULT_QUICK_TAGS.milk_note,
+      solid_food: custom.solid_food ?? DEFAULT_QUICK_TAGS.solid_food,
+      solid_note: custom.solid_note ?? DEFAULT_QUICK_TAGS.solid_note,
+      medicine_item: custom.medicine_item ?? DEFAULT_QUICK_TAGS.medicine_item,
+      symptom_tag: custom.symptom_tag ?? DEFAULT_QUICK_TAGS.symptom_tag,
+      bath_note: custom.bath_note ?? DEFAULT_QUICK_TAGS.bath_note,
+      diaper_note: custom.diaper_note ?? DEFAULT_QUICK_TAGS.diaper_note,
+    };
+  }, [data.customQuickTags]);
+
+  // Resolve invite session permissions against current member registry
+  const resolvedInvite = useMemo(() => {
+    if (!inviteSession) {
+      return {
+        isInviteMode: false,
+        member: null as FamilyMember | null,
+        isDisabled: false,
+        role: 'admin' as MemberRole,
+        viewDaysLimit: null as ViewDaysLimit,
+        effectiveName: caregiver,
+      };
+    }
+
+    const matched = members.find((m) => m.id === inviteSession.memberId);
+    if (matched) {
+      const tokenValid = matched.token === inviteSession.token;
+      const disabled = !tokenValid || matched.status === 'disabled';
+      return {
+        isInviteMode: true,
+        member: matched,
+        isDisabled: disabled,
+        role: matched.role,
+        viewDaysLimit: matched.role === 'admin' ? null : matched.viewDaysLimit,
+        effectiveName: matched.name,
+      };
+    }
+
+    // If URL invite opened on a device that hasn't synced the member list yet (no cloud URL),
+    // treat as disabled if members exist locally and member was deleted, unless fallbackName was passed
+    const hasLocalMembers = members.length > 0 && !isValidGasUrl(gasUrl);
+    if (hasLocalMembers && !inviteSession.fallbackName) {
+      return {
+        isInviteMode: true,
+        member: null,
+        isDisabled: true,
+        role: 'collaborator' as MemberRole,
+        viewDaysLimit: 7 as ViewDaysLimit,
+        effectiveName: '受邀成員',
+      };
+    }
+
+    const fallbackRole = inviteSession.fallbackRole || 'collaborator';
+    return {
+      isInviteMode: true,
+      member: null,
+      isDisabled: false,
+      role: fallbackRole,
+      viewDaysLimit: fallbackRole === 'admin' ? null : inviteSession.fallbackDays ?? 7,
+      effectiveName: inviteSession.fallbackName || '受邀成員',
+    };
+  }, [inviteSession, members, caregiver, gasUrl]);
+
+  const effectiveCaregiver = resolvedInvite.effectiveName;
+  const currentRole: MemberRole = resolvedInvite.role;
+  const viewDaysLimit: ViewDaysLimit = resolvedInvite.viewDaysLimit;
+
+  const minAllowedDateKey = useMemo(() => {
+    if (viewDaysLimit === null) return null;
+    const todayKey = toLocalDateKey(new Date());
+    return shiftDateKey(todayKey, -(viewDaysLimit - 1));
+  }, [viewDaysLimit]);
+
+  // Filter logs/growth/vaccines/medical by active baby AND collaborator viewDaysLimit
+  const activeBabyLogs = useMemo(() => {
+    const forBaby = data.logs.filter((l) => (l.babyId || primaryBabyId) === activeBaby.id);
+    if (!minAllowedDateKey) return forBaby;
+    const cutoffMs = new Date(`${minAllowedDateKey}T00:00:00`).getTime();
+    return forBaby.filter((l) => new Date(l.timestamp).getTime() >= cutoffMs);
+  }, [data.logs, activeBaby.id, primaryBabyId, minAllowedDateKey]);
+
+  const activeBabyGrowth = useMemo(
+    () => data.growth.filter((g) => (g.babyId || primaryBabyId) === activeBaby.id),
+    [data.growth, activeBaby.id, primaryBabyId]
+  );
+
+  const activeBabyMedical = useMemo(
+    () => data.medical.filter((m) => (m.babyId || primaryBabyId) === activeBaby.id),
+    [data.medical, activeBaby.id, primaryBabyId]
+  );
+
+  const activeBabyVaccines = useMemo(() => {
+    const map = data.vaccinesByBaby || {};
+    if (map[activeBaby.id]) return map[activeBaby.id];
+    if (activeBaby.id === primaryBabyId) return data.vaccines;
+    return DEFAULT_TAIWAN_VACCINES.map((v) => ({ ...v }));
+  }, [data.vaccinesByBaby, data.vaccines, activeBaby.id, primaryBabyId]);
+
+  const activeHandover: HandoverNoteEntry = useMemo(() => {
+    const map = data.handoverNotesByBaby || {};
+    if (map[activeBaby.id]) return map[activeBaby.id];
+    if (activeBaby.id === primaryBabyId) {
+      return {
+        note: data.handoverNote ?? '',
+        updatedBy: data.handoverNoteUpdatedBy,
+        updatedAt: data.handoverNoteUpdatedAt,
+      };
+    }
+    return { note: '' };
+  }, [
+    data.handoverNotesByBaby,
+    data.handoverNote,
+    data.handoverNoteUpdatedBy,
+    data.handoverNoteUpdatedAt,
+    activeBaby.id,
+    primaryBabyId,
+  ]);
+
+  const persistData = useCallback((next: SyncPayload) => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.DATA, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const persistQueue = useCallback((nextQueue: OfflineQueueItem[]) => {
+    setOfflineQueue(nextQueue);
+    try {
+      localStorage.setItem(STORAGE_KEYS.OFFLINE_QUEUE, JSON.stringify(nextQueue));
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const pushSnapshotToCloud = useCallback(
+    async (
+      snapshot: SyncPayload,
+      urlOverride?: string,
+      keyOverride?: string
+    ): Promise<boolean> => {
+      const targetUrl = (urlOverride ?? gasUrlRef.current).trim();
+      const targetKey = (keyOverride ?? syncKeyRef.current).trim();
+      if (!isValidGasUrl(targetUrl)) {
+        setSyncStatus('demo');
+        return false;
+      }
+
+      if (!navigator.onLine) {
+        const queued: OfflineQueueItem = {
+          id: `q-${Date.now()}`,
+          action: 'sync_all',
+          payload: { updatedAt: snapshot.updatedAt },
+          createdAt: new Date().toISOString(),
+        };
+        persistQueue([queued]);
+        setSyncStatus('offline_pending');
+        setSyncError('目前離線，已暫存待連線後自動補傳');
+        return false;
+      }
+
+      setSyncStatus('syncing');
+      setSyncError(null);
+      try {
+        const res = await fetch(targetUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({ key: targetKey || undefined, snapshot }),
+        });
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const json = await res.json();
+        if (json && json.ok === false) {
+          throw new Error(json.error || '試算表寫入失敗');
+        }
+        persistQueue([]);
+        setSyncStatus('synced');
+        setLastSyncedAt(new Date().toISOString());
+        return true;
+      } catch (err) {
+        const queued: OfflineQueueItem = {
+          id: `q-${Date.now()}`,
+          action: 'sync_all',
+          payload: { updatedAt: snapshot.updatedAt },
+          createdAt: new Date().toISOString(),
+        };
+        persistQueue([queued]);
+        setSyncStatus('offline_pending');
+        setSyncError(err instanceof Error ? err.message : '無法連線至 Google 試算表');
+        return false;
+      }
+    },
+    [persistQueue]
+  );
+
+  const pullFromCloud = useCallback(
+    async (
+      urlOverride?: string,
+      keyOverride?: string
+    ): Promise<{ ok: boolean; message: string }> => {
+      const targetUrl = (urlOverride ?? gasUrlRef.current).trim();
+      const targetKey = (keyOverride ?? syncKeyRef.current).trim();
+      if (!isValidGasUrl(targetUrl)) {
+        return { ok: false, message: '請先輸入有效的 https:// 網頁應用程式網址' };
+      }
+
+      if (!navigator.onLine) {
+        setSyncStatus('offline_pending');
+        return { ok: false, message: '目前處於離線狀態，無法拉取雲端資料' };
+      }
+
+      setSyncStatus('syncing');
+      setSyncError(null);
+      try {
+        const fetchUrl = new URL(targetUrl);
+        if (targetKey) {
+          fetchUrl.searchParams.set('key', targetKey);
+        }
+        const res = await fetch(fetchUrl.toString(), { method: 'GET' });
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const json = await res.json();
+        if (!json || json.ok === false) {
+          throw new Error(json?.error || '回傳格式錯誤，請確認 GAS 程式碼與金鑰');
+        }
+
+        if (json.data && json.data.profile && Array.isArray(json.data.logs)) {
+          const cloudData = normalizePayload(json.data as SyncPayload);
+          setData(cloudData);
+          persistData(cloudData);
+          persistQueue([]);
+          setSyncStatus('synced');
+          setLastSyncedAt(new Date().toISOString());
+          return { ok: true, message: '連線成功，已同步最新雲端紀錄！' };
+        } else {
+          const pushed = await pushSnapshotToCloud(dataRef.current, targetUrl, targetKey);
+          if (pushed) {
+            return { ok: true, message: '連線成功，已將目前資料初始化寫入新試算表！' };
+          }
+          return { ok: false, message: '試算表讀取成功，但初始化寫入失敗' };
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '連線測試失敗，請確認部署權限為「所有人」';
+        setSyncStatus('error');
+        setSyncError(msg);
+        return { ok: false, message: msg };
+      }
+    },
+    [persistData, persistQueue, pushSnapshotToCloud]
+  );
+
+  useEffect(() => {
+    if (isValidGasUrl(gasUrl) && navigator.onLine) {
+      if (offlineQueue.length > 0) {
+        void pushSnapshotToCloud(dataRef.current);
+      } else {
+        void pullFromCloud();
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (isOnline && isValidGasUrl(gasUrlRef.current) && offlineQueue.length > 0) {
+      void pushSnapshotToCloud(dataRef.current);
+    }
+  }, [isOnline, offlineQueue.length, pushSnapshotToCloud]);
+
+  const commitMutation = useCallback(
+    (updater: (prev: SyncPayload) => SyncPayload) => {
+      const next: SyncPayload = {
+        ...updater(dataRef.current),
+        updatedAt: new Date().toISOString(),
+      };
+      setData(next);
+      persistData(next);
+      if (isValidGasUrl(gasUrlRef.current)) {
+        void pushSnapshotToCloud(next);
+      } else {
+        setSyncStatus('demo');
+      }
+    },
+    [persistData, pushSnapshotToCloud]
+  );
+
+  const setActiveBabyId = useCallback((babyId: string) => {
+    setActiveBabyIdState(babyId);
+    try {
+      localStorage.setItem(STORAGE_KEYS.ACTIVE_BABY_ID, babyId);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const upsertBaby = useCallback(
+    (baby: BabyProfile) => {
+      commitMutation((prev) => {
+        const list = prev.babies || [prev.profile];
+        const exists = list.some((b) => b.id === baby.id);
+        const nextBabies = exists ? list.map((b) => (b.id === baby.id ? baby : b)) : [...list, baby];
+        const vaccinesByBaby = { ...(prev.vaccinesByBaby || {}) };
+        if (!vaccinesByBaby[baby.id]) {
+          vaccinesByBaby[baby.id] = DEFAULT_TAIWAN_VACCINES.map((v) => ({ ...v }));
+        }
+        return {
+          ...prev,
+          profile: nextBabies[0],
+          babies: nextBabies,
+          vaccinesByBaby,
+        };
+      });
+      setActiveBabyId(baby.id);
+    },
+    [commitMutation, setActiveBabyId]
+  );
+
+  const deleteBaby = useCallback(
+    (babyId: string) => {
+      commitMutation((prev) => {
+        const list = prev.babies || [prev.profile];
+        if (list.length <= 1) return prev;
+        const nextBabies = list.filter((b) => b.id !== babyId);
+        return {
+          ...prev,
+          profile: nextBabies[0],
+          babies: nextBabies,
+        };
+      });
+      if (activeBabyId === babyId) {
+        const remaining = (dataRef.current.babies || [dataRef.current.profile]).filter(
+          (b) => b.id !== babyId
+        );
+        if (remaining[0]) setActiveBabyId(remaining[0].id);
+      }
+    },
+    [commitMutation, activeBabyId, setActiveBabyId]
+  );
+
+  const updateProfile = useCallback(
+    (patch: Partial<BabyProfile>) => {
+      const targetId = activeBaby.id;
+      commitMutation((prev) => {
+        const list = prev.babies || [prev.profile];
+        const nextBabies = list.map((b) => (b.id === targetId ? { ...b, ...patch } : b));
+        return {
+          ...prev,
+          profile: nextBabies[0],
+          babies: nextBabies,
+        };
+      });
+    },
+    [commitMutation, activeBaby.id]
+  );
+
+  const upsertLog = useCallback(
+    (item: DailyLogItem) => {
+      const tagged: DailyLogItem = {
+        ...item,
+        babyId: item.babyId || activeBaby.id,
+      };
+      commitMutation((prev) => {
+        const exists = prev.logs.some((l) => l.id === tagged.id);
+        const logs = exists
+          ? prev.logs.map((l) => (l.id === tagged.id ? tagged : l))
+          : [tagged, ...prev.logs];
+        logs.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+        return { ...prev, logs };
+      });
+    },
+    [commitMutation, activeBaby.id]
+  );
+
+  const addMultipleLogs = useCallback(
+    (items: DailyLogItem[]) => {
+      if (items.length === 0) return;
+      const tagged = items.map((item) => ({
+        ...item,
+        babyId: item.babyId || activeBaby.id,
+      }));
+      commitMutation((prev) => {
+        const logs = [...tagged, ...prev.logs];
+        logs.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+        return { ...prev, logs };
+      });
+    },
+    [commitMutation, activeBaby.id]
+  );
+
+  const updateHandoverNote = useCallback(
+    (noteText: string) => {
+      const targetBabyId = activeBaby.id;
+      const entry: HandoverNoteEntry = {
+        note: noteText.trim(),
+        updatedBy: effectiveCaregiver,
+        updatedAt: new Date().toISOString(),
+      };
+      commitMutation((prev) => {
+        const nextMap = {
+          ...(prev.handoverNotesByBaby || {}),
+          [targetBabyId]: entry,
+        };
+        const isPrimary = targetBabyId === (prev.babies?.[0]?.id || prev.profile.id);
+        return {
+          ...prev,
+          handoverNotesByBaby: nextMap,
+          ...(isPrimary
+            ? {
+                handoverNote: entry.note,
+                handoverNoteUpdatedBy: entry.updatedBy,
+                handoverNoteUpdatedAt: entry.updatedAt,
+              }
+            : {}),
+        };
+      });
+    },
+    [commitMutation, activeBaby.id, effectiveCaregiver]
+  );
+
+  const deleteLog = useCallback(
+    (id: string) => {
+      commitMutation((prev) => ({
+        ...prev,
+        logs: prev.logs.filter((l) => l.id !== id),
+      }));
+    },
+    [commitMutation]
+  );
+
+  const upsertGrowth = useCallback(
+    (record: GrowthRecord) => {
+      const tagged: GrowthRecord = { ...record, babyId: record.babyId || activeBaby.id };
+      commitMutation((prev) => {
+        const exists = prev.growth.some((g) => g.id === tagged.id);
+        const growth = exists
+          ? prev.growth.map((g) => (g.id === tagged.id ? tagged : g))
+          : [...prev.growth, tagged];
+        growth.sort((a, b) => a.date.localeCompare(b.date));
+        return { ...prev, growth };
+      });
+    },
+    [commitMutation, activeBaby.id]
+  );
+
+  const deleteGrowth = useCallback(
+    (id: string) => {
+      commitMutation((prev) => ({
+        ...prev,
+        growth: prev.growth.filter((g) => g.id !== id),
+      }));
+    },
+    [commitMutation]
+  );
+
+  const updateVaccine = useCallback(
+    (vaccine: VaccineRecord) => {
+      const targetBabyId = activeBaby.id;
+      commitMutation((prev) => {
+        const currentList =
+          prev.vaccinesByBaby?.[targetBabyId] ||
+          (targetBabyId === (prev.babies?.[0]?.id || prev.profile.id)
+            ? prev.vaccines
+            : DEFAULT_TAIWAN_VACCINES.map((v) => ({ ...v })));
+        const nextList = currentList.map((v) => (v.id === vaccine.id ? vaccine : v));
+        const isPrimary = targetBabyId === (prev.babies?.[0]?.id || prev.profile.id);
+        return {
+          ...prev,
+          vaccines: isPrimary ? nextList : prev.vaccines,
+          vaccinesByBaby: {
+            ...(prev.vaccinesByBaby || {}),
+            [targetBabyId]: nextList,
+          },
+        };
+      });
+    },
+    [commitMutation, activeBaby.id]
+  );
+
+  const upsertMedical = useCallback(
+    (record: MedicalRecord) => {
+      const tagged: MedicalRecord = { ...record, babyId: record.babyId || activeBaby.id };
+      commitMutation((prev) => {
+        const exists = prev.medical.some((m) => m.id === tagged.id);
+        const medical = exists
+          ? prev.medical.map((m) => (m.id === tagged.id ? tagged : m))
+          : [tagged, ...prev.medical];
+        medical.sort((a, b) => b.date.localeCompare(a.date));
+        return { ...prev, medical };
+      });
+    },
+    [commitMutation, activeBaby.id]
+  );
+
+  const deleteMedical = useCallback(
+    (id: string) => {
+      commitMutation((prev) => ({
+        ...prev,
+        medical: prev.medical.filter((m) => m.id !== id),
+      }));
+    },
+    [commitMutation]
+  );
+
+  // Member management (Admin only; logs & photos are always 100% preserved)
+  const upsertMember = useCallback(
+    (member: FamilyMember) => {
+      const normalized: FamilyMember = {
+        ...member,
+        viewDaysLimit: member.role === 'admin' ? null : member.viewDaysLimit,
+      };
+      commitMutation((prev) => {
+        const list = prev.members || [];
+        const exists = list.some((m) => m.id === normalized.id);
+        const nextMembers = exists
+          ? list.map((m) => (m.id === normalized.id ? normalized : m))
+          : [...list, normalized];
+        return { ...prev, members: nextMembers };
+      });
+    },
+    [commitMutation]
+  );
+
+  const toggleMemberStatus = useCallback(
+    (memberId: string) => {
+      commitMutation((prev) => ({
+        ...prev,
+        members: (prev.members || []).map((m) =>
+          m.id === memberId
+            ? { ...m, status: m.status === 'active' ? 'disabled' : 'active' }
+            : m
+        ),
+      }));
+    },
+    [commitMutation]
+  );
+
+  const deleteMember = useCallback(
+    (memberId: string) => {
+      commitMutation((prev) => ({
+        ...prev,
+        members: (prev.members || []).filter((m) => m.id !== memberId),
+      }));
+    },
+    [commitMutation]
+  );
+
+  const updateQuickTags = useCallback(
+    (category: QuickTagCategory, tags: string[]) => {
+      const cleaned = tags
+        .map((t) => t.trim())
+        .filter((t, idx, arr) => t.length > 0 && arr.indexOf(t) === idx);
+      commitMutation((prev) => ({
+        ...prev,
+        customQuickTags: {
+          ...(prev.customQuickTags || {}),
+          [category]: cleaned,
+        },
+      }));
+    },
+    [commitMutation]
+  );
+
+  const resetQuickTagsCategory = useCallback(
+    (category: QuickTagCategory) => {
+      commitMutation((prev) => {
+        const nextMap = { ...(prev.customQuickTags || {}) };
+        delete nextMap[category];
+        return {
+          ...prev,
+          customQuickTags: nextMap,
+        };
+      });
+    },
+    [commitMutation]
+  );
+
+  const buildInviteUrl = useCallback(
+    (member: FamilyMember): string => {
+      const base =
+        typeof window !== 'undefined'
+          ? `${window.location.origin}${window.location.pathname}`
+          : '';
+      const params = new URLSearchParams();
+      if (isValidGasUrl(gasUrl)) {
+        params.set('api', gasUrl.trim());
+      }
+      params.set('key', member.token);
+      params.set('memberId', member.id);
+      params.set('name', member.name);
+      params.set('role', member.role);
+      if (member.role === 'collaborator' && member.viewDaysLimit !== null) {
+        params.set('days', String(member.viewDaysLimit));
+      }
+      return `${base}?${params.toString()}`;
+    },
+    [gasUrl]
+  );
+
+  const enterMemberPreview = useCallback((member: FamilyMember) => {
+    const session: InviteSession = {
+      memberId: member.id,
+      token: member.token,
+      fallbackName: member.name,
+      fallbackRole: member.role,
+      fallbackDays: member.viewDaysLimit,
+    };
+    setInviteSessionState(session);
+    try {
+      localStorage.setItem(STORAGE_KEYS.INVITE_SESSION, JSON.stringify(session));
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const exitInviteSession = useCallback(() => {
+    setInviteSessionState(null);
+    try {
+      localStorage.removeItem(STORAGE_KEYS.INVITE_SESSION);
+    } catch {
+      // ignore
+    }
+    if (typeof window !== 'undefined' && window.location.search) {
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+  }, []);
+
+  const setCaregiver = useCallback((name: string) => {
+    const clean = name.trim();
+    if (!clean) return;
+    setCaregiverState(clean);
+    try {
+      localStorage.setItem(STORAGE_KEYS.CAREGIVER, clean);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const addCustomCaregiver = useCallback(
+    (name: string) => {
+      const clean = name.trim();
+      if (!clean) return;
+      const presets = ['媽媽', '爸爸', '保母', '家人'];
+      if (!presets.includes(clean) && !customCaregivers.includes(clean)) {
+        const next = [...customCaregivers, clean];
+        setCustomCaregiversState(next);
+        try {
+          localStorage.setItem(STORAGE_KEYS.CUSTOM_CAREGIVERS, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+      }
+      setCaregiver(clean);
+    },
+    [customCaregivers, setCaregiver]
+  );
+
+  const setGasUrl = useCallback(
+    (url: string) => {
+      const trimmed = url.trim();
+      setGasUrlState(trimmed);
+      gasUrlRef.current = trimmed;
+      try {
+        localStorage.setItem(STORAGE_KEYS.GAS_URL, trimmed);
+      } catch {
+        // ignore
+      }
+      if (!isValidGasUrl(trimmed)) {
+        persistQueue([]);
+        setSyncStatus('demo');
+        setSyncError(null);
+      }
+    },
+    [persistQueue]
+  );
+
+  const setSyncKey = useCallback((key: string) => {
+    const trimmed = key.trim();
+    setSyncKeyState(trimmed);
+    syncKeyRef.current = trimmed;
+    try {
+      localStorage.setItem(STORAGE_KEYS.SYNC_KEY, trimmed);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const setGeminiApiKey = useCallback((key: string) => {
+    const trimmed = key.trim();
+    setGeminiApiKeyState(trimmed);
+    try {
+      if (trimmed) {
+        localStorage.setItem(STORAGE_KEYS.GEMINI_KEY, trimmed);
+      } else {
+        localStorage.removeItem(STORAGE_KEYS.GEMINI_KEY);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const applyInviteSession = useCallback((session: InviteSession) => {
+    setInviteSessionState(session);
+    try {
+      localStorage.setItem(STORAGE_KEYS.INVITE_SESSION, JSON.stringify(session));
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const startSleepTimer = useCallback(() => {
+    const session: ActiveSleepSession = {
+      babyId: activeBaby.id,
+      startTime: new Date().toISOString(),
+      caregiver: effectiveCaregiver,
+    };
+    setActiveSleepState(session);
+    try {
+      localStorage.setItem(STORAGE_KEYS.ACTIVE_SLEEP, JSON.stringify(session));
+    } catch {
+      // ignore
+    }
+  }, [activeBaby.id, effectiveCaregiver]);
+
+  const stopSleepTimer = useCallback(
+    (note?: string) => {
+      if (!activeSleep) return null;
+      const end = new Date();
+      const start = new Date(activeSleep.startTime);
+      const durationMinutes = Math.max(1, Math.round((end.getTime() - start.getTime()) / 60_000));
+      const sleepLog: DailyLogItem = {
+        id: `sleep-${Date.now()}`,
+        babyId: activeSleep.babyId || activeBaby.id,
+        type: 'sleep',
+        timestamp: activeSleep.startTime,
+        startTime: activeSleep.startTime,
+        endTime: end.toISOString(),
+        durationMinutes,
+        caregiver: activeSleep.caregiver || effectiveCaregiver,
+        note: note?.trim() || undefined,
+      };
+      setActiveSleepState(null);
+      try {
+        localStorage.removeItem(STORAGE_KEYS.ACTIVE_SLEEP);
+      } catch {
+        // ignore
+      }
+      upsertLog(sleepLog);
+      return sleepLog;
+    },
+    [activeSleep, activeBaby.id, effectiveCaregiver, upsertLog]
+  );
+
+  const cancelSleepTimer = useCallback(() => {
+    setActiveSleepState(null);
+    try {
+      localStorage.removeItem(STORAGE_KEYS.ACTIVE_SLEEP);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const resetToDemoData = useCallback(() => {
+    const fresh = normalizePayload(createDemoData());
+    setData(fresh);
+    persistData(fresh);
+    setActiveBabyId(fresh.babies![0].id);
+    setActiveSleepState(null);
+    try {
+      localStorage.removeItem(STORAGE_KEYS.ACTIVE_SLEEP);
+    } catch {
+      // ignore
+    }
+    if (isValidGasUrl(gasUrlRef.current)) {
+      void pushSnapshotToCloud(fresh);
+    }
+  }, [persistData, pushSnapshotToCloud, setActiveBabyId]);
+
+  const activeBabySleep =
+    activeSleep && (activeSleep.babyId || primaryBabyId) === activeBaby.id ? activeSleep : null;
+
+  return {
+    data,
+    babies,
+    activeBaby,
+    members,
+    quickTags,
+    activeBabyLogs,
+    activeBabyGrowth,
+    activeBabyVaccines,
+    activeBabyMedical,
+    activeHandover,
+    gasUrl,
+    syncKey,
+    geminiApiKey,
+    isCloudMode: isValidGasUrl(gasUrl),
+    isOnline,
+    syncStatus,
+    lastSyncedAt,
+    syncError,
+    offlineQueueCount: offlineQueue.length,
+    caregiver: effectiveCaregiver,
+    customCaregivers,
+    activeSleep: activeBabySleep,
+    // Invite / Role permissions
+    isInviteMode: resolvedInvite.isInviteMode,
+    isInviteDisabled: resolvedInvite.isDisabled,
+    invitedMember: resolvedInvite.member,
+    currentRole,
+    viewDaysLimit,
+    minAllowedDateKey,
+    // Mutations
+    setActiveBabyId,
+    upsertBaby,
+    deleteBaby,
+    upsertLog,
+    addMultipleLogs,
+    updateHandoverNote,
+    deleteLog,
+    updateProfile,
+    upsertGrowth,
+    deleteGrowth,
+    updateVaccine,
+    upsertMedical,
+    deleteMedical,
+    upsertMember,
+    toggleMemberStatus,
+    deleteMember,
+    updateQuickTags,
+    resetQuickTagsCategory,
+    buildInviteUrl,
+    enterMemberPreview,
+    applyInviteSession,
+    exitInviteSession,
+    setCaregiver,
+    addCustomCaregiver,
+    setGasUrl,
+    setSyncKey,
+    setGeminiApiKey,
+    pullFromCloud,
+    pushNow: () => pushSnapshotToCloud(dataRef.current),
+    startSleepTimer,
+    stopSleepTimer,
+    cancelSleepTimer,
+    resetToDemoData,
+  };
+}

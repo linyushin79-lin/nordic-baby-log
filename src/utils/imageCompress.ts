@@ -40,8 +40,8 @@ export async function compressImageToBase64(
 
 export async function compressAvatarToSquareBase64(
   file: File,
-  size = 256,
-  quality = 0.8
+  size = 160,
+  quality = 0.75
 ): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -61,8 +61,19 @@ export async function compressAvatarToSquareBase64(
           reject(new Error('瀏覽器不支援圖片裁切'));
           return;
         }
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
         ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
-        resolve(canvas.toDataURL('image/jpeg', quality));
+
+        let dataUrl = canvas.toDataURL('image/jpeg', quality);
+        // Safety cap: keep avatar Base64 well under Google Sheets 50,000-char cell budget
+        if (dataUrl.length > 18_000) {
+          dataUrl = canvas.toDataURL('image/jpeg', Math.min(quality, 0.62));
+        }
+        if (dataUrl.length > 22_000) {
+          dataUrl = canvas.toDataURL('image/jpeg', 0.5);
+        }
+        resolve(dataUrl);
       };
       img.src = String(reader.result);
     };

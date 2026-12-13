@@ -90,7 +90,7 @@ export const BabyProfileModal: React.FC<BabyProfileModalProps> = ({
     if (!file) return;
     setCompressing(true);
     try {
-      const squareBase64 = await compressAvatarToSquareBase64(file, 256, 0.8);
+      const squareBase64 = await compressAvatarToSquareBase64(file, 160, 0.75);
       setAvatarDataUrl(squareBase64);
     } catch {
       // ignore invalid file

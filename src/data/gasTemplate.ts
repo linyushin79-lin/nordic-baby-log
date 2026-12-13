@@ -134,6 +134,49 @@ function jsonResponse_(obj) {
     .setMimeType(ContentService.MimeType.JSON);
 }
 
+function readStateSnapshot_(stateSheet) {
+  const values = stateSheet.getDataRange().getValues();
+  const chunks = [];
+  let singleSnapshot = '';
+  for (let i = 1; i < values.length; i++) {
+    const k = String(values[i][0] || '');
+    const v = String(values[i][1] || '');
+    if (k === 'snapshot' && v) {
+      singleSnapshot = v;
+    } else if (k.indexOf('snapshot_chunk_') === 0) {
+      const idx = Number(k.replace('snapshot_chunk_', ''));
+      if (!isNaN(idx)) {
+        chunks.push({ idx: idx, text: v });
+      }
+    }
+  }
+  if (chunks.length > 0) {
+    chunks.sort(function (a, b) { return a.idx - b.idx; });
+    const joined = chunks.map(function (c) { return c.text; }).join('');
+    if (joined) return JSON.parse(joined);
+  }
+  if (singleSnapshot) {
+    return JSON.parse(singleSnapshot);
+  }
+  return null;
+}
+
+function writeStateSnapshot_(stateSheet, jsonStr) {
+  const CHUNK_SIZE = 45000;
+  stateSheet.clearContents();
+  const rows = [['key', 'json']];
+  if (jsonStr.length <= CHUNK_SIZE) {
+    rows.push(['snapshot', jsonStr]);
+  } else {
+    let idx = 0;
+    for (let pos = 0; pos < jsonStr.length; pos += CHUNK_SIZE) {
+      rows.push(['snapshot_chunk_' + idx, jsonStr.slice(pos, pos + CHUNK_SIZE)]);
+      idx++;
+    }
+  }
+  stateSheet.getRange(1, 1, rows.length, 2).setValues(rows);
+}
+
 function doGet(e) {
   try {
     const { stateSheet, memberSheet } = getOrCreateSheets_();
@@ -143,13 +186,8 @@ function doGet(e) {
       return jsonResponse_({ ok: false, error: auth.error });
     }
 
-    const values = stateSheet.getDataRange().getValues();
-    for (let i = 1; i < values.length; i++) {
-      if (values[i][0] === 'snapshot' && values[i][1]) {
-        return jsonResponse_({ ok: true, member: auth.member, data: JSON.parse(values[i][1]) });
-      }
-    }
-    return jsonResponse_({ ok: true, member: auth.member, data: null });
+    const data = readStateSnapshot_(stateSheet);
+    return jsonResponse_({ ok: true, member: auth.member, data: data });
   } catch (err) {
     return jsonResponse_({ ok: false, error: String(err) });
   }
@@ -170,23 +208,16 @@ function doPost(e) {
     if (snapshot) {
       if (Array.isArray(snapshot.logs)) {
         snapshot.logs = snapshot.logs.map(function (item) {
-          return saveBase64PhotoToDrive_(item);
+          const uploaded = saveBase64PhotoToDrive_(item);
+          if (uploaded && uploaded.photoDriveUrl && uploaded.photoDataUrl) {
+            delete uploaded.photoDataUrl;
+          }
+          return uploaded;
         });
       }
 
       const jsonStr = JSON.stringify(snapshot);
-      const values = stateSheet.getDataRange().getValues();
-      let updated = false;
-      for (let i = 1; i < values.length; i++) {
-        if (values[i][0] === 'snapshot') {
-          stateSheet.getRange(i + 1, 2).setValue(jsonStr);
-          updated = true;
-          break;
-        }
-      }
-      if (!updated) {
-        stateSheet.appendRow(['snapshot', jsonStr]);
-      }
+      writeStateSnapshot_(stateSheet, jsonStr);
 
       // 同步成員與連線金鑰至 Members 分頁（保留原本已驗證金鑰不遺失）
       if (Array.isArray(snapshot.members) && snapshot.members.length > 0 && (!auth.member || auth.member.role === 'admin')) {

@@ -66,18 +66,56 @@ function stripDemoRecordsFromSnapshot(snapshot: SyncPayload): SyncPayload {
   const cleanLogs = (snapshot.logs || [])
     .filter((l) => !isDemoLogItem(l))
     .map((l) => {
-      if (l.isDemo !== undefined) {
-        const copy = { ...l };
+      const copy = { ...l };
+      if (copy.isDemo !== undefined) {
         delete copy.isDemo;
+      }
+      // Once a log photo has been backed up to Google Drive, omit raw Base64 from state JSON
+      // to keep NordicBabyState compact and well under Google Sheets' 50,000-char cell limit
+      if (copy.photoDriveUrl && copy.photoDataUrl) {
+        delete copy.photoDataUrl;
+      }
+      return copy;
+    });
+
+  // Deduplicate avatarDataUrl between snapshot.profile and snapshot.babies[0]
+  // (normalizePayload automatically restores profile from babies[0] on every Pull!)
+  // This cuts avatar JSON payload size in half so 160x160 JPEG avatars never hit the 50k cell cap.
+  const babies = Array.isArray(snapshot.babies) && snapshot.babies.length > 0
+    ? snapshot.babies
+    : [snapshot.profile];
+  const dedupedProfile: BabyProfile =
+    babies[0] && babies[0].id === snapshot.profile.id && babies[0].avatarDataUrl
+      ? { ...snapshot.profile, avatarDataUrl: undefined }
+      : snapshot.profile;
+
+  const basePayload: SyncPayload = {
+    ...snapshot,
+    profile: dedupedProfile,
+    babies,
+    logs: cleanLogs,
+    isDemoData: false,
+  };
+
+  // Extra safety budget guard for older single-cell GAS deployments (50,000-char Google Sheets cell limit):
+  // If serialized JSON still exceeds 46,000 chars because of un-uploaded log photoDataUrl strings,
+  // trim photoDataUrl on older logs while strictly preserving baby profile & avatarDataUrl.
+  if (JSON.stringify(basePayload).length > 46_000) {
+    const trimmedLogs = cleanLogs.map((l, idx) => {
+      if (idx > 0 && l.photoDataUrl) {
+        const copy = { ...l };
+        delete copy.photoDataUrl;
         return copy;
       }
       return l;
     });
-  return {
-    ...snapshot,
-    logs: cleanLogs,
-    isDemoData: false,
-  };
+    return {
+      ...basePayload,
+      logs: trimmedLogs,
+    };
+  }
+
+  return basePayload;
 }
 
 function safeReadJson<T>(key: string, fallback: T): T {
@@ -149,12 +187,19 @@ function normalizeBabyProfile(raw: Partial<BabyProfile>, fallbackId: string): Ba
       typeof rawTemp?.vaccineStartedAt === 'string' ? rawTemp.vaccineStartedAt : undefined,
   };
 
+  const rawWithAliases = raw as Partial<BabyProfile> & {
+    avatar?: string;
+    photoUrl?: string;
+  };
+  const resolvedAvatar =
+    rawWithAliases.avatarDataUrl || rawWithAliases.avatar || rawWithAliases.photoUrl || undefined;
+
   return {
     id: raw.id || fallbackId,
     name: raw.name || '小知知',
     gender: raw.gender === 'boy' ? 'boy' : 'girl',
     birthDate: raw.birthDate || '2026-11-24',
-    avatarDataUrl: raw.avatarDataUrl,
+    avatarDataUrl: resolvedAvatar,
     feedingIntervalHours: clampedInterval,
     feedReminderEnabled: raw.feedReminderEnabled !== false,
     feedPrepReminderMinutes,
@@ -207,7 +252,13 @@ function normalizePayload(raw: SyncPayload): SyncPayload {
 
   const babies: BabyProfile[] =
     Array.isArray(raw.babies) && raw.babies.length > 0
-      ? raw.babies.map((b, i) => normalizeBabyProfile(b, i === 0 ? primaryId : `baby-${i + 1}`))
+      ? raw.babies.map((b, i) => {
+          const norm = normalizeBabyProfile(b, i === 0 ? primaryId : `baby-${i + 1}`);
+          if (i === 0 && !norm.avatarDataUrl && normalizedProfile.avatarDataUrl) {
+            return { ...norm, avatarDataUrl: normalizedProfile.avatarDataUrl };
+          }
+          return norm;
+        })
       : [normalizedProfile];
 
   const firstBabyId = babies[0].id;

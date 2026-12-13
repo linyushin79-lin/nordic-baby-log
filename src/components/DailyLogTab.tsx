@@ -1553,10 +1553,12 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
           {selectedDayLogs.length === 0 ? (
             <div className="py-10 px-4 text-center">
               <p className="text-sm font-medium text-theme-muted">
-                {isViewingToday ? '今天還沒有任何紀錄' : `${selectedDateKey} 沒有紀錄`}
+                {isViewingToday
+                  ? '目前尚無紀錄，點擊新增第一筆吧！'
+                  : `${selectedDateKey} 尚無紀錄，點擊新增第一筆吧！`}
               </p>
               <p className="text-xs text-[#8A9890] mt-1">
-                點擊上方 9 大快捷按鈕或使用「AI 智慧懶人拆單」快速新增
+                點擊上方快捷紀錄按鈕或使用「AI 智慧懶人拆單」快速新增
               </p>
             </div>
           ) : (

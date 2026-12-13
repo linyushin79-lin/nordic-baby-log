@@ -90,6 +90,7 @@ export interface BaseLogItem {
   note?: string;
   photoDataUrl?: string; // Compressed Base64 JPEG (preview + upload to GAS Drive)
   photoDriveUrl?: string; // Stored Google Drive link after cloud upload
+  isDemo?: boolean; // Marks local Demo Mode entries so they are never synced to cloud
 }
 
 export interface MilkLogItem extends BaseLogItem {
@@ -266,6 +267,7 @@ export interface SyncPayload {
   vaccinesByBaby?: Record<string, VaccineRecord[]>;
   medical: MedicalRecord[];
   updatedAt: string;
+  isDemoData?: boolean; // Marks local Demo Mode dataset
 }
 
 export interface OfflineQueueItem {

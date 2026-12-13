@@ -91,6 +91,7 @@ interface FamilySyncTabProps {
   onSelectDayTheme: (id: DayThemeId) => void;
   onSelectNightTheme: (id: NightThemeId) => void;
   onResetDemo: () => void;
+  onArchiveAndClearDemo: () => Promise<{ ok: boolean; message: string }>;
 }
 
 const DEFAULT_CAREGIVERS = ['媽媽', '爸爸', '保母', '家人'];
@@ -301,6 +302,7 @@ export const FamilySyncTab: React.FC<FamilySyncTabProps> = ({
   onSelectDayTheme,
   onSelectNightTheme,
   onResetDemo,
+  onArchiveAndClearDemo,
 }) => {
   const [syncPanelTab, setSyncPanelTab] = useState<'setup' | 'connect'>(() =>
     isCloudMode ? 'connect' : 'setup'
@@ -320,6 +322,8 @@ export const FamilySyncTab: React.FC<FamilySyncTabProps> = ({
   const [showCodePreview, setShowCodePreview] = useState(false);
   const [themePanelExpanded, setThemePanelExpanded] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [confirmPurgeDemo, setConfirmPurgeDemo] = useState(false);
+  const [purgingDemo, setPurgingDemo] = useState(false);
 
   useEffect(() => {
     setUrlDraft(gasUrl);
@@ -1180,8 +1184,68 @@ export const FamilySyncTab: React.FC<FamilySyncTabProps> = ({
         </button>
       </section>
 
-      {/* Section 8 (Admin Only): Reset Demo Data */}
-      {isAdmin && (
+      {/* Section 8: Manual Archive & Purge Local Demo Data Rescue Card */}
+      {(isAdmin || isCloudMode) && (
+        <section className="rounded-2xl bg-theme-card border border-theme-border p-4">
+          {!confirmPurgeDemo ? (
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-sm font-semibold text-theme-text">
+                  封存並清空本機體驗資料
+                </div>
+                <p className="text-xs text-theme-muted mt-0.5 leading-relaxed">
+                  {isCloudMode
+                    ? '移除混入的體驗假資料與未同步暫存，並立即從 Google 試算表重新拉取乾淨的正式資料'
+                    : '封存並清空目前的本機體驗範例資料，還原為空白紀錄狀態'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setConfirmPurgeDemo(true)}
+                className="min-h-[40px] px-3 rounded-xl bg-[#D68C7C]/12 border border-[#D68C7C]/35 text-xs font-semibold text-[#B85745] dark:text-[#F0A595] flex items-center gap-1.5 whitespace-nowrap shrink-0 active:scale-95 transition-transform"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>清空本機體驗資料</span>
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              <p className="text-xs font-semibold text-[#B85745] dark:text-[#F0A595] leading-relaxed">
+                {isCloudMode
+                  ? '確定要封存並清空本機所有體驗假資料與待同步暫存，並立即從 Google 試算表重新拉取正式資料覆蓋畫面嗎？'
+                  : '確定要封存並清空本機所有體驗假資料，還原為空白狀態嗎？'}
+              </p>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={purgingDemo}
+                  onClick={() => setConfirmPurgeDemo(false)}
+                  className="flex-1 min-h-[42px] rounded-xl bg-theme-bg border border-theme-border text-xs font-semibold text-theme-muted disabled:opacity-50"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  disabled={purgingDemo}
+                  onClick={async () => {
+                    setPurgingDemo(true);
+                    await onArchiveAndClearDemo();
+                    setPurgingDemo(false);
+                    setConfirmPurgeDemo(false);
+                  }}
+                  className="flex-1 min-h-[42px] rounded-xl bg-[#D68C7C] text-white text-xs font-semibold flex items-center justify-center gap-1.5 active:scale-[0.98] transition-transform disabled:opacity-60"
+                >
+                  {purgingDemo && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
+                  <span>{purgingDemo ? '清理並拉取中...' : '確定清空並拉取'}</span>
+                </button>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Section 9 (Demo Mode Admin Only): Reset Demo Data */}
+      {isAdmin && !isCloudMode && (
         <section className="rounded-2xl bg-theme-card border border-theme-border p-4">
           {!confirmReset ? (
             <div className="flex items-center justify-between gap-3">

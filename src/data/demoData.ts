@@ -375,7 +375,7 @@ export function createDemoData(): SyncPayload {
 
   const medical: MedicalRecord[] = [];
 
-  const taggedLogs = logs.map((l) => ({ ...l, babyId: primaryBabyId }));
+  const taggedLogs = logs.map((l) => ({ ...l, babyId: primaryBabyId, isDemo: true }));
   const taggedGrowth = growth.map((g) => ({ ...g, babyId: primaryBabyId }));
   const taggedMedical = medical.map((m) => ({ ...m, babyId: primaryBabyId }));
 
@@ -436,5 +436,82 @@ export function createDemoData(): SyncPayload {
     },
     medical: taggedMedical,
     updatedAt: now.toISOString(),
+    isDemoData: true,
+  };
+}
+
+/**
+ * Clean empty production payload used when cloud binding is active and the sheet has no records yet.
+ * Contains zero fake demo logs, zero fake growth entries, and zero demo notes.
+ */
+export function createEmptyCloudPayload(): SyncPayload {
+  const nowIso = new Date().toISOString();
+  const primaryBabyId = 'baby-1';
+  const todayStr = formatYMD(new Date());
+
+  const profile: BabyProfile = {
+    id: primaryBabyId,
+    name: '小寶貝',
+    gender: 'girl',
+    birthDate: todayStr,
+    feedingIntervalHours: 3,
+    feedReminderEnabled: true,
+    feedPrepReminderMinutes: 10,
+    dailySupplements: ['寶乖亞 D3 益生菌'],
+    supplementReminders: {
+      '寶乖亞 D3 益生菌': { enabled: false, timeHHMM: '10:00' },
+    },
+    tempReminder: {
+      enabled: false,
+      mode: 'daily',
+      times: ['09:00', '19:00'],
+    },
+    dailyMilkTargetMl: 780,
+  };
+
+  const vaccines: VaccineRecord[] = DEFAULT_TAIWAN_VACCINES.map((v) => ({ ...v }));
+
+  const members: FamilyMember[] = [
+    {
+      id: 'mem-mom',
+      name: '媽媽',
+      role: 'admin',
+      status: 'active',
+      viewDaysLimit: null,
+      token: 'adm-mom-9f3a8c',
+      adminNote: '主要管理員',
+      createdAt: nowIso,
+    },
+    {
+      id: 'mem-dad',
+      name: '爸爸',
+      role: 'admin',
+      status: 'active',
+      viewDaysLimit: null,
+      token: 'adm-dad-4b7e2d',
+      adminNote: '共同管理員',
+      createdAt: nowIso,
+    },
+  ];
+
+  return {
+    profile,
+    babies: [profile],
+    members,
+    handoverNote: '',
+    handoverNotesByBaby: {
+      [primaryBabyId]: {
+        note: '',
+      },
+    },
+    logs: [],
+    growth: [],
+    vaccines,
+    vaccinesByBaby: {
+      [primaryBabyId]: vaccines,
+    },
+    medical: [],
+    updatedAt: nowIso,
+    isDemoData: false,
   };
 }

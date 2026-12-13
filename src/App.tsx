@@ -468,6 +468,12 @@ export default function App() {
                 setSelectedDateKey(todayKey);
                 showToast('已重設為體驗範例資料');
               }}
+              onArchiveAndClearDemo={async () => {
+                const res = await store.archiveAndClearDemoData();
+                setSelectedDateKey(todayKey);
+                showToast(res.message);
+                return res;
+              }}
             />
           )}
 

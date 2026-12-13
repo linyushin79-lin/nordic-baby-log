@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { createDemoData } from '../data/demoData';
+import { createDemoData, createEmptyCloudPayload } from '../data/demoData';
 import { DEFAULT_QUICK_TAGS } from '../data/quickTagsDefaults';
 import { DEFAULT_TAIWAN_VACCINES } from '../data/taiwanVaccines';
 import {
@@ -24,6 +24,7 @@ import { useOnlineStatus } from './useOnlineStatus';
 
 const STORAGE_KEYS = {
   DATA: 'nordic_baby_data_v1',
+  DEMO_ARCHIVE: 'nordic_baby_demo_archive',
   GAS_URL: 'nordic_baby_gas_url_v1',
   SYNC_KEY: 'nordic_baby_sync_key_v1',
   GEMINI_KEY: 'nordic_baby_gemini_key_v1',
@@ -34,6 +35,50 @@ const STORAGE_KEYS = {
   ACTIVE_BABY_ID: 'nordic_baby_active_baby_id_v1',
   INVITE_SESSION: 'nordic_baby_invite_session_v1',
 };
+
+export function isDemoLogItem(item: DailyLogItem): boolean {
+  return Boolean(item.isDemo) || /-demo-\d+$/i.test(item.id);
+}
+
+function isDemoPayload(payload: SyncPayload | null | undefined): boolean {
+  if (!payload) return false;
+  if (payload.isDemoData) return true;
+  if (payload.profile?.id === 'baby-demo-1') return true;
+  return Array.isArray(payload.logs) && payload.logs.some(isDemoLogItem);
+}
+
+function archiveDemoPayloadToStorage(payload: SyncPayload | null | undefined): void {
+  if (!payload) return;
+  try {
+    localStorage.setItem(
+      STORAGE_KEYS.DEMO_ARCHIVE,
+      JSON.stringify({
+        archivedAt: new Date().toISOString(),
+        payload,
+      })
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function stripDemoRecordsFromSnapshot(snapshot: SyncPayload): SyncPayload {
+  const cleanLogs = (snapshot.logs || [])
+    .filter((l) => !isDemoLogItem(l))
+    .map((l) => {
+      if (l.isDemo !== undefined) {
+        const copy = { ...l };
+        delete copy.isDemo;
+        return copy;
+      }
+      return l;
+    });
+  return {
+    ...snapshot,
+    logs: cleanLogs,
+    isDemoData: false,
+  };
+}
 
 function safeReadJson<T>(key: string, fallback: T): T {
   try {
@@ -287,40 +332,63 @@ export function useBabyStore() {
     } catch {
       // ignore
     }
+    const boundCloudUrl = initialUrlInvite.syncUrl || savedGas;
+    const hasBoundCloud = isValidGasUrl(boundCloudUrl);
+
+    // Cloud-bound mode: strictly disable Demo Mode generator; archive any leftover demo payload
+    if (hasBoundCloud) {
+      if (saved && saved.profile && Array.isArray(saved.logs) && !isDemoPayload(saved)) {
+        return normalizePayload({ ...saved, isDemoData: false });
+      }
+      if (saved && isDemoPayload(saved)) {
+        archiveDemoPayloadToStorage(saved);
+        try {
+          localStorage.removeItem(STORAGE_KEYS.OFFLINE_QUEUE);
+        } catch {
+          // ignore
+        }
+      }
+      const cleanEmpty = normalizePayload(createEmptyCloudPayload());
+      try {
+        localStorage.setItem(STORAGE_KEYS.DATA, JSON.stringify(cleanEmpty));
+      } catch {
+        // ignore
+      }
+      return cleanEmpty;
+    }
+
+    // Local Demo Mode (no cloud URL bound)
     const isUntouchedLegacyDemo =
       saved &&
-      !isValidGasUrl(savedGas) &&
       saved.profile?.id === 'baby-demo-1' &&
       saved.profile?.name === '小栗子' &&
       (!saved.babies || saved.babies.length === 1);
 
     if (saved && saved.profile && Array.isArray(saved.logs) && !isUntouchedLegacyDemo) {
       const normalized = normalizePayload(saved);
-      if (!isValidGasUrl(savedGas)) {
-        const upgradeDemoSupps = (b: BabyProfile): BabyProfile => {
-          const isOldDefault =
-            b.id === 'baby-demo-1' &&
-            b.dailySupplements.length === 2 &&
-            b.dailySupplements[0] === '維生素 D3' &&
-            b.dailySupplements[1] === '益生菌' &&
-            (!b.supplementReminders || Object.keys(b.supplementReminders).length === 0);
-          if (!isOldDefault) return b;
-          return {
-            ...b,
-            dailySupplements: ['寶乖亞 D3 益生菌'],
-            supplementReminders: {
-              '寶乖亞 D3 益生菌': { enabled: false, timeHHMM: '10:00' },
-            },
-          };
-        };
-        const upgradedBabies = (normalized.babies || [normalized.profile]).map(upgradeDemoSupps);
+      const upgradeDemoSupps = (b: BabyProfile): BabyProfile => {
+        const isOldDefault =
+          b.id === 'baby-demo-1' &&
+          b.dailySupplements.length === 2 &&
+          b.dailySupplements[0] === '維生素 D3' &&
+          b.dailySupplements[1] === '益生菌' &&
+          (!b.supplementReminders || Object.keys(b.supplementReminders).length === 0);
+        if (!isOldDefault) return b;
         return {
-          ...normalized,
-          profile: upgradedBabies[0],
-          babies: upgradedBabies,
+          ...b,
+          dailySupplements: ['寶乖亞 D3 益生菌'],
+          supplementReminders: {
+            '寶乖亞 D3 益生菌': { enabled: false, timeHHMM: '10:00' },
+          },
         };
-      }
-      return normalized;
+      };
+      const upgradedBabies = (normalized.babies || [normalized.profile]).map(upgradeDemoSupps);
+      return {
+        ...normalized,
+        profile: upgradedBabies[0],
+        babies: upgradedBabies,
+        isDemoData: true,
+      };
     }
     const demo = normalizePayload(createDemoData());
     try {
@@ -606,11 +674,17 @@ export function useBabyStore() {
         return false;
       }
 
+      // Hard guard: never upload Demo Mode records or queue them as offline pending sync
+      if (snapshot.isDemoData && snapshot.logs.every(isDemoLogItem) && snapshot.logs.length > 0) {
+        return false;
+      }
+      const sanitizedSnapshot = stripDemoRecordsFromSnapshot(snapshot);
+
       if (!navigator.onLine) {
         const queued: OfflineQueueItem = {
           id: `q-${Date.now()}`,
           action: 'sync_all',
-          payload: { updatedAt: snapshot.updatedAt },
+          payload: { updatedAt: sanitizedSnapshot.updatedAt },
           createdAt: new Date().toISOString(),
         };
         persistQueue([queued]);
@@ -621,7 +695,11 @@ export function useBabyStore() {
 
       // Strict In-flight Lock: never stack concurrent fetches; coalesce latest write for after unlock
       if (isSyncingRef.current) {
-        pendingPushSnapshotRef.current = { snapshot, urlOverride, keyOverride };
+        pendingPushSnapshotRef.current = {
+          snapshot: sanitizedSnapshot,
+          urlOverride,
+          keyOverride,
+        };
         return false;
       }
 
@@ -632,7 +710,7 @@ export function useBabyStore() {
         const res = await fetch(targetUrl, {
           method: 'POST',
           headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          body: JSON.stringify({ key: targetKey || undefined, snapshot }),
+          body: JSON.stringify({ key: targetKey || undefined, snapshot: sanitizedSnapshot }),
         });
         if (!res.ok) {
           throw new Error(`HTTP ${res.status}`);
@@ -649,7 +727,7 @@ export function useBabyStore() {
         const queued: OfflineQueueItem = {
           id: `q-${Date.now()}`,
           action: 'sync_all',
-          payload: { updatedAt: snapshot.updatedAt },
+          payload: { updatedAt: sanitizedSnapshot.updatedAt },
           createdAt: new Date().toISOString(),
         };
         persistQueue([queued]);
@@ -678,9 +756,10 @@ export function useBabyStore() {
     async (
       urlOverride?: string,
       keyOverride?: string,
-      options?: { silent?: boolean }
+      options?: { silent?: boolean; forcePurgeDemo?: boolean }
     ): Promise<{ ok: boolean; message: string }> => {
       const silent = Boolean(options?.silent);
+      const forcePurgeDemo = Boolean(options?.forcePurgeDemo);
       const targetUrl = (urlOverride ?? gasUrlRef.current).trim();
       const targetKey = (keyOverride ?? syncKeyRef.current).trim();
       if (!isValidGasUrl(targetUrl)) {
@@ -709,7 +788,7 @@ export function useBabyStore() {
         setSyncError(null);
       }
 
-      let shouldInitPushAfterUnlock = false;
+      let initEmptyPayloadAfterUnlock: SyncPayload | null = null;
 
       try {
         const fetchUrl = new URL(targetUrl);
@@ -727,16 +806,62 @@ export function useBabyStore() {
         }
 
         // Guard against overwriting newer local edits made while this GET was in flight
-        if (mutationEpochRef.current !== startedEpoch || pendingPushSnapshotRef.current) {
+        if (!forcePurgeDemo && (mutationEpochRef.current !== startedEpoch || pendingPushSnapshotRef.current)) {
           return { ok: true, message: '偵測到本機有較新變更，已保留最新紀錄' };
         }
 
+        // Auto-archive & purge any local Demo Mode data the moment cloud connection succeeds!
+        const hadLocalDemo = isDemoPayload(dataRef.current);
+        if (hadLocalDemo) {
+          archiveDemoPayloadToStorage(dataRef.current);
+          pendingPushSnapshotRef.current = null;
+          persistQueue([]);
+          try {
+            const rawSleep = safeReadJson<ActiveSleepSession | null>(STORAGE_KEYS.ACTIVE_SLEEP, null);
+            if (rawSleep && rawSleep.babyId === 'baby-demo-1') {
+              setActiveSleepState(null);
+              localStorage.removeItem(STORAGE_KEYS.ACTIVE_SLEEP);
+            }
+          } catch {
+            // ignore
+          }
+        }
+
         if (json.data && json.data.profile && Array.isArray(json.data.logs)) {
-          const cloudData = normalizePayload(json.data as SyncPayload);
-          const hasChanged = JSON.stringify(cloudData) !== JSON.stringify(dataRef.current);
+          let cloudData = normalizePayload({
+            ...(json.data as SyncPayload),
+            isDemoData: false,
+          });
+
+          // If user explicitly triggered rescue purge, also filter any previously-leaked demo logs
+          let strippedLegacyCloudDemo = false;
+          if (forcePurgeDemo && cloudData.logs.some(isDemoLogItem)) {
+            cloudData = stripDemoRecordsFromSnapshot(cloudData);
+            strippedLegacyCloudDemo = true;
+          }
+
+          const hasChanged =
+            hadLocalDemo ||
+            forcePurgeDemo ||
+            JSON.stringify(cloudData) !== JSON.stringify(dataRef.current);
+
           if (hasChanged) {
             setData(cloudData);
             persistData(cloudData);
+            const validBabies = cloudData.babies || [cloudData.profile];
+            if (validBabies[0]) {
+              setActiveBabyIdState((curr) =>
+                validBabies.some((b) => b.id === curr) ? curr : validBabies[0].id
+              );
+              try {
+                const storedActive = localStorage.getItem(STORAGE_KEYS.ACTIVE_BABY_ID);
+                if (!storedActive || !validBabies.some((b) => b.id === storedActive)) {
+                  localStorage.setItem(STORAGE_KEYS.ACTIVE_BABY_ID, validBabies[0].id);
+                }
+              } catch {
+                // ignore
+              }
+            }
           }
           if (offlineQueueRef.current.length > 0) {
             persistQueue([]);
@@ -744,15 +869,46 @@ export function useBabyStore() {
           setSyncStatus('synced');
           setLastSyncedAt(new Date().toISOString());
           setSyncError(null);
-          return { ok: true, message: '連線成功，已同步最新雲端紀錄！' };
-        } else {
-          if (silent) {
-            setSyncStatus('synced');
-            setLastSyncedAt(new Date().toISOString());
-            return { ok: true, message: '雲端尚無資料' };
+
+          if (strippedLegacyCloudDemo) {
+            initEmptyPayloadAfterUnlock = cloudData;
+            return {
+              ok: true,
+              message: '已清空體驗假資料，並完成雲端正式資料同步！',
+            };
           }
-          shouldInitPushAfterUnlock = true;
-          return { ok: true, message: '試算表讀取成功，正在初始化寫入...' };
+          return {
+            ok: true,
+            message: hadLocalDemo
+              ? '連線成功！已自動封存並清空體驗資料，載入雲端正式紀錄！'
+              : '連線成功，已同步最新雲端紀錄！',
+          };
+        } else {
+          // Brand-new / empty Google Sheet: NEVER push Demo Mode fake data!
+          // Always initialize a spotless empty production payload (logs: [])
+          const cleanEmpty = normalizePayload(createEmptyCloudPayload());
+          setData(cleanEmpty);
+          persistData(cleanEmpty);
+          persistQueue([]);
+          setActiveBabyIdState(cleanEmpty.babies![0].id);
+          try {
+            localStorage.setItem(STORAGE_KEYS.ACTIVE_BABY_ID, cleanEmpty.babies![0].id);
+          } catch {
+            // ignore
+          }
+          setSyncStatus('synced');
+          setLastSyncedAt(new Date().toISOString());
+          setSyncError(null);
+
+          if (!silent) {
+            initEmptyPayloadAfterUnlock = cleanEmpty;
+          }
+          return {
+            ok: true,
+            message: hadLocalDemo
+              ? '連線成功！已封存並清空體驗假資料，目前雲端試算表為全新空白狀態。'
+              : '連線成功！目前雲端試算表尚無紀錄，可開始新增第一筆正式資料。',
+          };
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : '連線測試失敗，請確認部署權限為「所有人」';
@@ -773,9 +929,10 @@ export function useBabyStore() {
               nextPending.keyOverride
             );
           });
-        } else if (shouldInitPushAfterUnlock) {
+        } else if (initEmptyPayloadAfterUnlock) {
+          const payloadToInit = initEmptyPayloadAfterUnlock;
           queueMicrotask(() => {
-            void pushSnapshotToCloud(dataRef.current, targetUrl, targetKey);
+            void pushSnapshotToCloud(payloadToInit, targetUrl, targetKey);
           });
         }
       }
@@ -785,9 +942,13 @@ export function useBabyStore() {
 
   useEffect(() => {
     if (isValidGasUrl(gasUrl) && navigator.onLine) {
-      if (offlineQueue.length > 0) {
+      // Never push demo data on startup; only flush offline queue if current data is real production data
+      if (offlineQueue.length > 0 && !isDemoPayload(dataRef.current)) {
         void pushSnapshotToCloud(dataRef.current);
       } else {
+        if (offlineQueue.length > 0 && isDemoPayload(dataRef.current)) {
+          persistQueue([]);
+        }
         void pullFromCloud();
       }
     }
@@ -871,13 +1032,15 @@ export function useBabyStore() {
   const commitMutation = useCallback(
     (updater: (prev: SyncPayload) => SyncPayload) => {
       mutationEpochRef.current += 1;
+      const inCloud = isValidGasUrl(gasUrlRef.current);
       const next: SyncPayload = {
         ...updater(dataRef.current),
         updatedAt: new Date().toISOString(),
+        isDemoData: inCloud ? false : true,
       };
       setData(next);
       persistData(next);
-      if (isValidGasUrl(gasUrlRef.current)) {
+      if (inCloud) {
         void pushSnapshotToCloud(next);
       } else {
         setSyncStatus('demo');
@@ -957,9 +1120,11 @@ export function useBabyStore() {
 
   const upsertLog = useCallback(
     (item: DailyLogItem) => {
+      const inCloud = isValidGasUrl(gasUrlRef.current);
       const tagged: DailyLogItem = {
         ...item,
         babyId: item.babyId || activeBaby.id,
+        ...(inCloud ? { isDemo: undefined } : { isDemo: true }),
       };
       commitMutation((prev) => {
         const exists = prev.logs.some((l) => l.id === tagged.id);
@@ -976,9 +1141,11 @@ export function useBabyStore() {
   const addMultipleLogs = useCallback(
     (items: DailyLogItem[]) => {
       if (items.length === 0) return;
+      const inCloud = isValidGasUrl(gasUrlRef.current);
       const tagged = items.map((item) => ({
         ...item,
         babyId: item.babyId || activeBaby.id,
+        ...(inCloud ? { isDemo: undefined } : { isDemo: true }),
       }));
       commitMutation((prev) => {
         const logs = [...tagged, ...prev.logs];
@@ -1362,9 +1529,12 @@ export function useBabyStore() {
   }, []);
 
   const resetToDemoData = useCallback(() => {
+    // Hard guard: never overwrite a bound cloud sheet with demo data
+    if (isValidGasUrl(gasUrlRef.current)) return;
     const fresh = normalizePayload(createDemoData());
     setData(fresh);
     persistData(fresh);
+    persistQueue([]);
     setActiveBabyId(fresh.babies![0].id);
     setActiveSleepState(null);
     try {
@@ -1372,10 +1542,45 @@ export function useBabyStore() {
     } catch {
       // ignore
     }
-    if (isValidGasUrl(gasUrlRef.current)) {
-      void pushSnapshotToCloud(fresh);
+  }, [persistData, persistQueue, setActiveBabyId]);
+
+  const archiveAndClearDemoData = useCallback(async (): Promise<{
+    ok: boolean;
+    message: string;
+  }> => {
+    // 1. Archive current local dataset before clearing
+    archiveDemoPayloadToStorage(dataRef.current);
+
+    // 2. Purge pending offline queue, pending push ref, and demo sleep session
+    pendingPushSnapshotRef.current = null;
+    persistQueue([]);
+    setActiveSleepState(null);
+    try {
+      localStorage.removeItem(STORAGE_KEYS.ACTIVE_SLEEP);
+    } catch {
+      // ignore
     }
-  }, [persistData, pushSnapshotToCloud, setActiveBabyId]);
+
+    // 3. Reset React state + localStorage to spotless empty cloud skeleton
+    const cleanEmpty = normalizePayload(createEmptyCloudPayload());
+    setData(cleanEmpty);
+    persistData(cleanEmpty);
+    setActiveBabyId(cleanEmpty.babies![0].id);
+
+    // 4. If bound to Google Apps Script, immediately pull clean production data from cloud
+    if (isValidGasUrl(gasUrlRef.current)) {
+      const res = await pullFromCloud(undefined, undefined, {
+        silent: false,
+        forcePurgeDemo: true,
+      });
+      return res;
+    }
+
+    return {
+      ok: true,
+      message: '已封存並清空本機體驗資料！',
+    };
+  }, [persistData, persistQueue, pullFromCloud, setActiveBabyId]);
 
   const activeBabySleep =
     activeSleep && (activeSleep.babyId || primaryBabyId) === activeBaby.id ? activeSleep : null;
@@ -1444,5 +1649,6 @@ export function useBabyStore() {
     stopSleepTimer,
     cancelSleepTimer,
     resetToDemoData,
+    archiveAndClearDemoData,
   };
 }

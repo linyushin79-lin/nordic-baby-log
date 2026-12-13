@@ -159,6 +159,14 @@ export const QuickEntrySheet: React.FC<QuickEntrySheetProps> = ({
   const lastMilkDefaultsRef = useRef(lastMilkDefaults);
   lastMilkDefaultsRef.current = lastMilkDefaults;
 
+  const wasOpenRef = useRef(false);
+  const editingItemRef = useRef(editingItem);
+  editingItemRef.current = editingItem;
+  const selectedDateKeyRef = useRef(selectedDateKey);
+  selectedDateKeyRef.current = selectedDateKey;
+  const todayKeyRef = useRef(todayKey);
+  todayKeyRef.current = todayKey;
+
   // Shared
   const [timeLocal, setTimeLocal] = useState('');
   const [note, setNote] = useState('');
@@ -167,11 +175,11 @@ export const QuickEntrySheet: React.FC<QuickEntrySheetProps> = ({
   const [compressingPhoto, setCompressingPhoto] = useState(false);
   const [photoError, setPhotoError] = useState<string | null>(null);
 
-  // Milk fields
+  // Milk fields (string states for numeric inputs so user can clear & retype freely)
   const [milkMethod, setMilkMethod] = useState<MilkMethod>('formula');
   const [supplementMethod, setSupplementMethod] = useState<'formula' | 'breast_bottle'>('formula');
-  const [amountMl, setAmountMl] = useState<number>(120);
-  const [estimatedDirectMl, setEstimatedDirectMl] = useState<number>(0);
+  const [amountMlStr, setAmountMlStr] = useState<string>('120');
+  const [estimatedDirectMlStr, setEstimatedDirectMlStr] = useState<string>('0');
   const [leftMinutes, setLeftMinutes] = useState<number>(10);
   const [rightMinutes, setRightMinutes] = useState<number>(10);
   const [nippleSize, setNippleSize] = useState<NippleSize>('S');
@@ -188,7 +196,7 @@ export const QuickEntrySheet: React.FC<QuickEntrySheetProps> = ({
   const [sleepEndLocal, setSleepEndLocal] = useState('');
 
   // Temperature fields
-  const [temperatureC, setTemperatureC] = useState<number>(36.8);
+  const [temperatureCStr, setTemperatureCStr] = useState<string>('36.8');
   const [measureSite, setMeasureSite] = useState<TemperatureSite>('ear');
 
   // Medicine / Health fields
@@ -212,9 +220,35 @@ export const QuickEntrySheet: React.FC<QuickEntrySheetProps> = ({
   const [photoCaption, setPhotoCaption] = useState<string>('');
 
   // Pump fields
-  const [pumpLeftMl, setPumpLeftMl] = useState<number>(65);
-  const [pumpRightMl, setPumpRightMl] = useState<number>(60);
+  const [pumpLeftMlStr, setPumpLeftMlStr] = useState<string>('65');
+  const [pumpRightMlStr, setPumpRightMlStr] = useState<string>('60');
   const [pumpStorage, setPumpStorage] = useState<PumpStorage>('fridge');
+
+  const sanitizeInt = (raw: string): string => raw.replace(/\D/g, '');
+  const sanitizeDecimal = (raw: string): string => {
+    const cleaned = raw.replace(/[^0-9.]/g, '');
+    const parts = cleaned.split('.');
+    return parts.length <= 2 ? cleaned : `${parts[0]}.${parts.slice(1).join('')}`;
+  };
+  const parseClampedInt = (raw: string, min: number, max: number, fallback: number): number => {
+    if (!raw.trim()) return fallback;
+    const parsed = Number(raw);
+    if (Number.isNaN(parsed)) return fallback;
+    return Math.max(min, Math.min(max, Math.round(parsed)));
+  };
+  const parseClampedDecimal = (
+    raw: string,
+    min: number,
+    max: number,
+    fallback: number,
+    decimals = 1
+  ): number => {
+    if (!raw.trim()) return fallback;
+    const parsed = Number(raw);
+    if (Number.isNaN(parsed)) return fallback;
+    const clamped = Math.max(min, Math.min(max, parsed));
+    return Number(clamped.toFixed(decimals));
+  };
 
   useEffect(() => {
     if (!open || !activeSleep) return;
@@ -224,64 +258,72 @@ export const QuickEntrySheet: React.FC<QuickEntrySheetProps> = ({
 
   useEffect(() => {
     if (!open) {
+      wasOpenRef.current = false;
       setManagingTagCategory(null);
       setTempReminderPanelOpen(false);
       return;
     }
+    // Never overwrite active form inputs while sheet is already open (e.g. during 20s background sync)
+    if (wasOpenRef.current) return;
+    wasOpenRef.current = true;
+
     setManagingTagCategory(null);
     setTempReminderPanelOpen(false);
     setPhotoError(null);
+    const currentEditing = editingItemRef.current;
+    const currSelectedDateKey = selectedDateKeyRef.current;
+    const currTodayKey = todayKeyRef.current;
     const now = new Date();
-    const isHistoryAdd = !editingItem && selectedDateKey !== todayKey;
+    const isHistoryAdd = !currentEditing && currSelectedDateKey !== currTodayKey;
     const defaultLocalStr = isHistoryAdd
-      ? `${selectedDateKey}T${pad2(now.getHours())}:${pad2(now.getMinutes())}`
+      ? `${currSelectedDateKey}T${pad2(now.getHours())}:${pad2(now.getMinutes())}`
       : toDateTimeLocalValue(now.toISOString());
 
-    if (editingItem) {
-      setTimeLocal(toDateTimeLocalValue(editingItem.timestamp));
-      setNote(editingItem.note || '');
-      setPhotoDataUrl(editingItem.photoDataUrl);
-      setPhotoDriveUrl(editingItem.photoDriveUrl);
+    if (currentEditing) {
+      setTimeLocal(toDateTimeLocalValue(currentEditing.timestamp));
+      setNote(currentEditing.note || '');
+      setPhotoDataUrl(currentEditing.photoDataUrl);
+      setPhotoDriveUrl(currentEditing.photoDriveUrl);
 
-      if (editingItem.type === 'milk') {
-        setMilkMethod(editingItem.method);
-        setSupplementMethod(editingItem.supplementMethod ?? 'formula');
-        setAmountMl(editingItem.amountMl ?? 120);
-        setEstimatedDirectMl(editingItem.estimatedDirectMl ?? 0);
-        setLeftMinutes(editingItem.leftMinutes ?? 10);
-        setRightMinutes(editingItem.rightMinutes ?? 10);
-        setNippleSize(editingItem.nippleSize ?? '');
-        setBrand(editingItem.brand ?? '');
-      } else if (editingItem.type === 'diaper') {
-        setDiaperKind(editingItem.kind);
-        setStoolColor(editingItem.stoolColor ?? 'golden');
-        setStoolConsistency(editingItem.stoolConsistency ?? 'pasty');
-      } else if (editingItem.type === 'sleep') {
+      if (currentEditing.type === 'milk') {
+        setMilkMethod(currentEditing.method);
+        setSupplementMethod(currentEditing.supplementMethod ?? 'formula');
+        setAmountMlStr(String(currentEditing.amountMl ?? 120));
+        setEstimatedDirectMlStr(String(currentEditing.estimatedDirectMl ?? 0));
+        setLeftMinutes(currentEditing.leftMinutes ?? 10);
+        setRightMinutes(currentEditing.rightMinutes ?? 10);
+        setNippleSize(currentEditing.nippleSize ?? '');
+        setBrand(currentEditing.brand ?? '');
+      } else if (currentEditing.type === 'diaper') {
+        setDiaperKind(currentEditing.kind);
+        setStoolColor(currentEditing.stoolColor ?? 'golden');
+        setStoolConsistency(currentEditing.stoolConsistency ?? 'pasty');
+      } else if (currentEditing.type === 'sleep') {
         setSleepTab('manual');
-        setSleepStartLocal(toDateTimeLocalValue(editingItem.startTime || editingItem.timestamp));
-        setSleepEndLocal(toDateTimeLocalValue(editingItem.endTime));
-      } else if (editingItem.type === 'temperature') {
-        setTemperatureC(editingItem.temperatureC);
-        setMeasureSite(editingItem.measureSite);
-      } else if (editingItem.type === 'medicine') {
-        setMedicineName(editingItem.medicineName);
-        setDosage(editingItem.dosage || '');
-        setIsVitaminD3(Boolean(editingItem.isVitaminD3));
-      } else if (editingItem.type === 'bath') {
-        setBathType(editingItem.bathType);
-        setWaterTempC(editingItem.waterTempC ? String(editingItem.waterTempC) : '38');
-      } else if (editingItem.type === 'solid') {
-        setFoodName(editingItem.foodName);
-        setFoodAmount(editingItem.foodAmount || '');
-        setAllergyReaction(editingItem.allergyReaction);
-      } else if (editingItem.type === 'symptom') {
-        setSymptomTags(editingItem.symptomTags || []);
-      } else if (editingItem.type === 'photo') {
-        setPhotoCaption(editingItem.caption || '');
-      } else if (editingItem.type === 'pump') {
-        setPumpLeftMl(editingItem.leftMl);
-        setPumpRightMl(editingItem.rightMl);
-        setPumpStorage(editingItem.storage);
+        setSleepStartLocal(toDateTimeLocalValue(currentEditing.startTime || currentEditing.timestamp));
+        setSleepEndLocal(toDateTimeLocalValue(currentEditing.endTime));
+      } else if (currentEditing.type === 'temperature') {
+        setTemperatureCStr(String(currentEditing.temperatureC));
+        setMeasureSite(currentEditing.measureSite);
+      } else if (currentEditing.type === 'medicine') {
+        setMedicineName(currentEditing.medicineName);
+        setDosage(currentEditing.dosage || '');
+        setIsVitaminD3(Boolean(currentEditing.isVitaminD3));
+      } else if (currentEditing.type === 'bath') {
+        setBathType(currentEditing.bathType);
+        setWaterTempC(currentEditing.waterTempC ? String(currentEditing.waterTempC) : '38');
+      } else if (currentEditing.type === 'solid') {
+        setFoodName(currentEditing.foodName);
+        setFoodAmount(currentEditing.foodAmount || '');
+        setAllergyReaction(currentEditing.allergyReaction);
+      } else if (currentEditing.type === 'symptom') {
+        setSymptomTags(currentEditing.symptomTags || []);
+      } else if (currentEditing.type === 'photo') {
+        setPhotoCaption(currentEditing.caption || '');
+      } else if (currentEditing.type === 'pump') {
+        setPumpLeftMlStr(String(currentEditing.leftMl));
+        setPumpRightMlStr(String(currentEditing.rightMl));
+        setPumpStorage(currentEditing.storage);
       }
     } else {
       setTimeLocal(defaultLocalStr);
@@ -292,8 +334,8 @@ export const QuickEntrySheet: React.FC<QuickEntrySheetProps> = ({
       const defaults = lastMilkDefaultsRef.current;
       setMilkMethod(defaults?.method || 'formula');
       setSupplementMethod(defaults?.supplementMethod || 'formula');
-      setAmountMl(defaults?.amountMl ?? 120);
-      setEstimatedDirectMl(defaults?.estimatedDirectMl ?? 0);
+      setAmountMlStr(String(defaults?.amountMl ?? 120));
+      setEstimatedDirectMlStr(String(defaults?.estimatedDirectMl ?? 0));
       setLeftMinutes(defaults?.leftMinutes ?? 10);
       setRightMinutes(defaults?.rightMinutes ?? 10);
       setNippleSize(defaults?.nippleSize ?? 'S');
@@ -309,7 +351,7 @@ export const QuickEntrySheet: React.FC<QuickEntrySheetProps> = ({
       setSleepStartLocal(toDateTimeLocalValue(startAnchor.toISOString()));
       setSleepEndLocal(defaultLocalStr);
 
-      setTemperatureC(36.8);
+      setTemperatureCStr('36.8');
       setMeasureSite('ear');
 
       setMedicineName('寶乖亞 D3 益生菌');
@@ -326,11 +368,11 @@ export const QuickEntrySheet: React.FC<QuickEntrySheetProps> = ({
       setSymptomTags(['溢奶/吐奶']);
       setPhotoCaption('');
 
-      setPumpLeftMl(65);
-      setPumpRightMl(60);
+      setPumpLeftMlStr('65');
+      setPumpRightMlStr('60');
       setPumpStorage('fridge');
     }
-  }, [open, editingItem, entryType, selectedDateKey, todayKey]);
+  }, [open]);
 
   if (!open) return null;
 
@@ -445,8 +487,8 @@ export const QuickEntrySheet: React.FC<QuickEntrySheetProps> = ({
       const isDirectOnly = milkMethod === 'breast_direct';
       const isMixed = milkMethod === 'mixed';
       const showBrandField = milkMethod === 'formula' || isMixed;
-      const safeMl = Math.max(0, Math.min(500, Math.round(amountMl || 0)));
-      const safeEstDirectMl = Math.max(0, Math.min(300, Math.round(estimatedDirectMl || 0)));
+      const safeMl = parseClampedInt(amountMlStr, 0, 500, 120);
+      const safeEstDirectMl = parseClampedInt(estimatedDirectMlStr, 0, 300, 0);
       onSave({
         id,
         type: 'milk',
@@ -515,7 +557,7 @@ export const QuickEntrySheet: React.FC<QuickEntrySheetProps> = ({
         type: 'temperature',
         timestamp: timestampIso,
         caregiver: writer,
-        temperatureC: Number((temperatureC || 36.8).toFixed(1)),
+        temperatureC: parseClampedDecimal(temperatureCStr, 34, 42, 36.8, 1),
         measureSite,
         note: cleanNote,
         ...photoFields,
@@ -548,7 +590,9 @@ export const QuickEntrySheet: React.FC<QuickEntrySheetProps> = ({
         timestamp: timestampIso,
         caregiver: writer,
         bathType,
-        waterTempC: waterTempC ? Number(waterTempC) : undefined,
+        waterTempC: waterTempC.trim()
+          ? parseClampedDecimal(waterTempC, 34, 43, 38, 1)
+          : undefined,
         note: cleanNote,
         ...photoFields,
       });
@@ -601,14 +645,16 @@ export const QuickEntrySheet: React.FC<QuickEntrySheetProps> = ({
     }
 
     if (activeType === 'pump') {
+      const safeLeftMl = parseClampedInt(pumpLeftMlStr, 0, 500, 0);
+      const safeRightMl = parseClampedInt(pumpRightMlStr, 0, 500, 0);
       onSave({
         id,
         type: 'pump',
         timestamp: timestampIso,
         caregiver: writer,
-        leftMl: pumpLeftMl,
-        rightMl: pumpRightMl,
-        totalMl: pumpLeftMl + pumpRightMl,
+        leftMl: safeLeftMl,
+        rightMl: safeRightMl,
+        totalMl: safeLeftMl + safeRightMl,
         storage: pumpStorage,
         note: cleanNote,
         ...photoFields,
@@ -804,20 +850,16 @@ export const QuickEntrySheet: React.FC<QuickEntrySheetProps> = ({
                       </div>
                       <div className="flex items-center gap-1.5 bg-theme-bg border border-theme-border rounded-xl px-2.5 py-1.5 focus-within:ring-2 focus-within:ring-[#E09F67]">
                         <input
-                          type="number"
+                          type="text"
                           inputMode="numeric"
-                          min={0}
-                          max={300}
-                          step={5}
-                          value={estimatedDirectMl}
-                          onChange={(e) => {
-                            const raw = e.target.value;
-                            if (raw === '') {
-                              setEstimatedDirectMl(0);
-                            } else {
-                              setEstimatedDirectMl(Math.max(0, Math.min(300, Number(raw))));
-                            }
-                          }}
+                          value={estimatedDirectMlStr}
+                          placeholder="0"
+                          onChange={(e) => setEstimatedDirectMlStr(sanitizeInt(e.target.value))}
+                          onBlur={() =>
+                            setEstimatedDirectMlStr(
+                              String(parseClampedInt(estimatedDirectMlStr, 0, 300, 0))
+                            )
+                          }
                           aria-label="預估親餵奶量毫升數"
                           className="w-12 text-right text-base font-bold font-num text-theme-text bg-transparent focus:outline-none"
                         />
@@ -874,20 +916,14 @@ export const QuickEntrySheet: React.FC<QuickEntrySheetProps> = ({
                     </div>
                     <div className="flex items-center gap-1.5 bg-theme-bg border border-[#E09F67]/50 rounded-xl px-3 py-1.5 focus-within:ring-2 focus-within:ring-[#E09F67]">
                       <input
-                        type="number"
+                        type="text"
                         inputMode="numeric"
-                        min={0}
-                        max={500}
-                        step={1}
-                        value={amountMl}
-                        onChange={(e) => {
-                          const raw = e.target.value;
-                          if (raw === '') {
-                            setAmountMl(0);
-                          } else {
-                            setAmountMl(Math.max(0, Math.min(500, Number(raw))));
-                          }
-                        }}
+                        value={amountMlStr}
+                        placeholder="120"
+                        onChange={(e) => setAmountMlStr(sanitizeInt(e.target.value))}
+                        onBlur={() =>
+                          setAmountMlStr(String(parseClampedInt(amountMlStr, 0, 500, 120)))
+                        }
                         aria-label="直接輸入奶量毫升數"
                         className="w-16 text-right text-2xl font-bold font-num text-[#E09F67] dark:text-[#D89D6A] bg-transparent focus:outline-none"
                       />
@@ -899,20 +935,24 @@ export const QuickEntrySheet: React.FC<QuickEntrySheetProps> = ({
 
                   {/* (a) Quick ml buttons */}
                   <div className="grid grid-cols-5 gap-1.5">
-                    {QUICK_ML_PRESETS.map((ml) => (
-                      <button
-                        key={ml}
-                        type="button"
-                        onClick={() => setAmountMl(ml)}
-                        className={`min-h-[44px] rounded-xl text-sm font-num font-semibold border transition-colors ${
-                          amountMl === ml
-                            ? 'bg-[#E09F67] dark:bg-[#D89D6A] text-white border-transparent'
-                            : 'bg-theme-bg text-theme-text border-theme-border'
-                        }`}
-                      >
-                        {ml}
-                      </button>
-                    ))}
+                    {QUICK_ML_PRESETS.map((ml) => {
+                      const activeMl =
+                        amountMlStr.trim() !== '' && Number(amountMlStr) === ml;
+                      return (
+                        <button
+                          key={ml}
+                          type="button"
+                          onClick={() => setAmountMlStr(String(ml))}
+                          className={`min-h-[44px] rounded-xl text-sm font-num font-semibold border transition-colors ${
+                            activeMl
+                              ? 'bg-[#E09F67] dark:bg-[#D89D6A] text-white border-transparent'
+                              : 'bg-theme-bg text-theme-text border-theme-border'
+                          }`}
+                        >
+                          {ml}
+                        </button>
+                      );
+                    })}
                   </div>
 
                   {/* (b) Smooth range slider (5ml step) */}
@@ -922,8 +962,11 @@ export const QuickEntrySheet: React.FC<QuickEntrySheetProps> = ({
                       min={10}
                       max={300}
                       step={5}
-                      value={Math.min(300, Math.max(10, amountMl))}
-                      onChange={(e) => setAmountMl(Number(e.target.value))}
+                      value={Math.min(
+                        300,
+                        Math.max(10, parseClampedInt(amountMlStr, 10, 300, 120))
+                      )}
+                      onChange={(e) => setAmountMlStr(e.target.value)}
                       aria-label="拉霸微調奶量"
                       className="w-full nordic-slider"
                     />
@@ -1445,27 +1488,33 @@ export const QuickEntrySheet: React.FC<QuickEntrySheetProps> = ({
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() =>
-                      setTemperatureC((v) => Math.max(34, Number((v - 0.1).toFixed(1))))
-                    }
+                    onClick={() => {
+                      const curr = parseClampedDecimal(temperatureCStr, 34, 42, 36.8, 1);
+                      setTemperatureCStr(Math.max(34, Number((curr - 0.1).toFixed(1))).toFixed(1));
+                    }}
                     className="w-10 h-10 rounded-xl bg-theme-bg border border-theme-border font-num font-bold text-sm"
                   >
                     -0.1
                   </button>
                   <input
-                    type="number"
-                    step="0.1"
-                    min="34"
-                    max="42"
-                    value={temperatureC}
-                    onChange={(e) => setTemperatureC(Number(e.target.value) || 36.8)}
+                    type="text"
+                    inputMode="decimal"
+                    value={temperatureCStr}
+                    placeholder="36.8"
+                    onChange={(e) => setTemperatureCStr(sanitizeDecimal(e.target.value))}
+                    onBlur={() =>
+                      setTemperatureCStr(
+                        parseClampedDecimal(temperatureCStr, 34, 42, 36.8, 1).toFixed(1)
+                      )
+                    }
                     className="w-20 min-h-[44px] text-center text-2xl font-bold font-num rounded-xl bg-theme-bg border border-[#D68C7C]/50 text-[#D68C7C] dark:text-[#D99586]"
                   />
                   <button
                     type="button"
-                    onClick={() =>
-                      setTemperatureC((v) => Math.min(42, Number((v + 0.1).toFixed(1))))
-                    }
+                    onClick={() => {
+                      const curr = parseClampedDecimal(temperatureCStr, 34, 42, 36.8, 1);
+                      setTemperatureCStr(Math.min(42, Number((curr + 0.1).toFixed(1))).toFixed(1));
+                    }}
                     className="w-10 h-10 rounded-xl bg-[#D68C7C]/15 text-[#BF7160] dark:text-[#D99586] font-num font-bold text-sm"
                   >
                     +0.1
@@ -1474,30 +1523,43 @@ export const QuickEntrySheet: React.FC<QuickEntrySheetProps> = ({
               </div>
 
               <div className="grid grid-cols-5 gap-1.5">
-                {[36.5, 36.8, 37.2, 37.8, 38.2].map((t) => (
-                  <button
-                    key={t}
-                    type="button"
-                    onClick={() => setTemperatureC(t)}
-                    className={`min-h-[40px] rounded-xl text-xs font-num font-semibold border ${
-                      Math.abs(temperatureC - t) < 0.05
-                        ? 'bg-[#D68C7C] text-white border-transparent'
-                        : 'bg-theme-bg border-theme-border'
-                    }`}
-                  >
-                    {t.toFixed(1)}
-                  </button>
-                ))}
+                {[36.5, 36.8, 37.2, 37.8, 38.2].map((t) => {
+                  const parsedTemp = Number(temperatureCStr);
+                  const isActiveTemp =
+                    temperatureCStr.trim() !== '' &&
+                    !Number.isNaN(parsedTemp) &&
+                    Math.abs(parsedTemp - t) < 0.05;
+                  return (
+                    <button
+                      key={t}
+                      type="button"
+                      onClick={() => setTemperatureCStr(t.toFixed(1))}
+                      className={`min-h-[40px] rounded-xl text-xs font-num font-semibold border ${
+                        isActiveTemp
+                          ? 'bg-[#D68C7C] text-white border-transparent'
+                          : 'bg-theme-bg border-theme-border'
+                      }`}
+                    >
+                      {t.toFixed(1)}
+                    </button>
+                  );
+                })}
               </div>
 
-              {temperatureC >= 38.0 && (
-                <div className="p-3 rounded-xl bg-[#D68C7C]/15 border border-[#D68C7C]/40 flex items-start gap-2 text-xs text-[#9E4634] dark:text-[#F0B0A2]">
-                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span>
-                    體溫達 {temperatureC.toFixed(1)}°C，3 個月以下嬰兒發燒建議儘速就醫評估。
-                  </span>
-                </div>
-              )}
+              {(() => {
+                const parsedTemp = Number(temperatureCStr);
+                if (!temperatureCStr.trim() || Number.isNaN(parsedTemp) || parsedTemp < 38.0) {
+                  return null;
+                }
+                return (
+                  <div className="p-3 rounded-xl bg-[#D68C7C]/15 border border-[#D68C7C]/40 flex items-start gap-2 text-xs text-[#9E4634] dark:text-[#F0B0A2]">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>
+                      體溫達 {parsedTemp.toFixed(1)}°C，3 個月以下嬰兒發燒建議儘速就醫評估。
+                    </span>
+                  </div>
+                );
+              })()}
 
               <div>
                 <label className="block text-xs font-medium text-theme-muted mb-2">
@@ -1672,12 +1734,15 @@ export const QuickEntrySheet: React.FC<QuickEntrySheetProps> = ({
                   水溫紀錄 (°C，建議 37–40°C)
                 </label>
                 <input
-                  type="number"
-                  step="0.5"
-                  min="34"
-                  max="43"
+                  type="text"
+                  inputMode="decimal"
                   value={waterTempC}
-                  onChange={(e) => setWaterTempC(e.target.value)}
+                  placeholder="38"
+                  onChange={(e) => setWaterTempC(sanitizeDecimal(e.target.value))}
+                  onBlur={() => {
+                    if (!waterTempC.trim()) return;
+                    setWaterTempC(String(parseClampedDecimal(waterTempC, 34, 43, 38, 1)));
+                  }}
                   className="w-full min-h-[44px] px-3.5 rounded-xl bg-theme-card border border-theme-border text-sm font-num"
                 />
               </div>
@@ -1875,91 +1940,83 @@ export const QuickEntrySheet: React.FC<QuickEntrySheetProps> = ({
                   {
                     id: 'pump-left-ml',
                     label: '左側擠奶 (ml)',
-                    val: pumpLeftMl,
-                    set: setPumpLeftMl,
+                    valStr: pumpLeftMlStr,
+                    setStr: setPumpLeftMlStr,
                   },
                   {
                     id: 'pump-right-ml',
                     label: '右側擠奶 (ml)',
-                    val: pumpRightMl,
-                    set: setPumpRightMl,
+                    valStr: pumpRightMlStr,
+                    setStr: setPumpRightMlStr,
                   },
-                ].map((side) => (
-                  <div
-                    key={side.id}
-                    className="rounded-2xl bg-theme-card border border-theme-border p-3 text-center space-y-2.5"
-                  >
-                    <label
-                      htmlFor={side.id}
-                      className="block text-xs font-medium text-theme-muted"
+                ].map((side) => {
+                  const sideNum = parseClampedInt(side.valStr, 0, 500, 0);
+                  return (
+                    <div
+                      key={side.id}
+                      className="rounded-2xl bg-theme-card border border-theme-border p-3 text-center space-y-2.5"
                     >
-                      {side.label}
-                    </label>
+                      <label
+                        htmlFor={side.id}
+                        className="block text-xs font-medium text-theme-muted"
+                      >
+                        {side.label}
+                      </label>
 
-                    <div className="relative">
-                      <input
-                        id={side.id}
-                        type="number"
-                        inputMode="numeric"
-                        min={0}
-                        max={500}
-                        step={1}
-                        value={side.val === 0 ? '' : side.val}
-                        placeholder="0"
-                        onFocus={(e) => e.currentTarget.select()}
-                        onChange={(e) => {
-                          const raw = e.target.value;
-                          if (raw === '') {
-                            side.set(0);
-                            return;
+                      <div className="relative">
+                        <input
+                          id={side.id}
+                          type="text"
+                          inputMode="numeric"
+                          value={side.valStr}
+                          placeholder="0"
+                          onChange={(e) => side.setStr(sanitizeInt(e.target.value))}
+                          onBlur={() =>
+                            side.setStr(String(parseClampedInt(side.valStr, 0, 500, 0)))
                           }
-                          const parsed = Math.floor(Number(raw));
-                          if (!Number.isNaN(parsed)) {
-                            side.set(Math.max(0, Math.min(500, parsed)));
-                          }
-                        }}
-                        aria-label={side.label}
-                        className="w-full py-1.5 px-2 rounded-xl bg-theme-bg/70 border border-theme-border text-center text-2xl font-bold font-num text-[#D68C7C] dark:text-[#D99586] placeholder:text-[#D68C7C]/55 dark:placeholder:text-[#D99586]/55 focus:outline-none focus:border-[#D68C7C] focus:ring-2 focus:ring-[#D68C7C]/30 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                      />
-                    </div>
-
-                    {/* Dual-row fine-tuning controls: -5 / +5 and -10 / +10 */}
-                    <div className="space-y-1.5">
-                      <div className="grid grid-cols-2 gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => side.set(Math.max(0, side.val - 5))}
-                          className="min-h-[40px] rounded-xl bg-theme-bg border border-theme-border text-xs font-num font-bold text-theme-text active:scale-95 transition-transform"
-                        >
-                          -5
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => side.set(Math.min(500, side.val + 5))}
-                          className="min-h-[40px] rounded-xl bg-[#D68C7C]/14 dark:bg-[#D99586]/18 text-xs font-num font-bold text-[#BF7160] dark:text-[#E5A798] active:scale-95 transition-transform"
-                        >
-                          +5
-                        </button>
+                          aria-label={side.label}
+                          className="w-full py-1.5 px-2 rounded-xl bg-theme-bg/70 border border-theme-border text-center text-2xl font-bold font-num text-[#D68C7C] dark:text-[#D99586] placeholder:text-[#D68C7C]/55 dark:placeholder:text-[#D99586]/55 focus:outline-none focus:border-[#D68C7C] focus:ring-2 focus:ring-[#D68C7C]/30"
+                        />
                       </div>
-                      <div className="grid grid-cols-2 gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => side.set(Math.max(0, side.val - 10))}
-                          className="min-h-[40px] rounded-xl bg-theme-bg border border-theme-border text-xs font-num font-bold text-theme-text active:scale-95 transition-transform"
-                        >
-                          -10
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => side.set(Math.min(500, side.val + 10))}
-                          className="min-h-[40px] rounded-xl bg-[#D68C7C]/20 dark:bg-[#D99586]/24 text-xs font-num font-bold text-[#B3604E] dark:text-[#EDB2A4] active:scale-95 transition-transform"
-                        >
-                          +10
-                        </button>
+
+                      {/* Dual-row fine-tuning controls: -5 / +5 and -10 / +10 */}
+                      <div className="space-y-1.5">
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => side.setStr(String(Math.max(0, sideNum - 5)))}
+                            className="min-h-[40px] rounded-xl bg-theme-bg border border-theme-border text-xs font-num font-bold text-theme-text active:scale-95 transition-transform"
+                          >
+                            -5
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => side.setStr(String(Math.min(500, sideNum + 5)))}
+                            className="min-h-[40px] rounded-xl bg-[#D68C7C]/14 dark:bg-[#D99586]/18 text-xs font-num font-bold text-[#BF7160] dark:text-[#E5A798] active:scale-95 transition-transform"
+                          >
+                            +5
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => side.setStr(String(Math.max(0, sideNum - 10)))}
+                            className="min-h-[40px] rounded-xl bg-theme-bg border border-theme-border text-xs font-num font-bold text-theme-text active:scale-95 transition-transform"
+                          >
+                            -10
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => side.setStr(String(Math.min(500, sideNum + 10)))}
+                            className="min-h-[40px] rounded-xl bg-[#D68C7C]/20 dark:bg-[#D99586]/24 text-xs font-num font-bold text-[#B3604E] dark:text-[#EDB2A4] active:scale-95 transition-transform"
+                          >
+                            +10
+                          </button>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
 
               <div className="rounded-2xl bg-theme-card border border-theme-border px-4 py-3 flex items-center justify-between">
@@ -1967,7 +2024,9 @@ export const QuickEntrySheet: React.FC<QuickEntrySheetProps> = ({
                   本次合計擠奶量
                 </span>
                 <span className="text-lg font-bold font-num text-[#D68C7C] dark:text-[#D99586]">
-                  {pumpLeftMl + pumpRightMl} ml
+                  {parseClampedInt(pumpLeftMlStr, 0, 500, 0) +
+                    parseClampedInt(pumpRightMlStr, 0, 500, 0)}{' '}
+                  ml
                 </span>
               </div>
 

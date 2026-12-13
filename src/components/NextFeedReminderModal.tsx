@@ -125,6 +125,7 @@ export const NextFeedReminderModal: React.FC<NextFeedReminderModalProps> = ({
   );
   const [testFeedback, setTestFeedback] = useState<string | null>(null);
 
+  const wasOpenRef = useRef(false);
   const profileRef = useRef(profile);
   profileRef.current = profile;
 
@@ -134,7 +135,12 @@ export const NextFeedReminderModal: React.FC<NextFeedReminderModalProps> = ({
       : ['寶乖亞 D3 益生菌'];
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
+    }
+    if (wasOpenRef.current) return;
+    wasOpenRef.current = true;
     const currentProfile = profileRef.current;
     setActiveTab(initialTab);
     const clamped = Math.min(

@@ -370,8 +370,10 @@ function readInviteParamsFromUrl(): {
   };
 }
 
-export function useBabyStore() {
+export function useBabyStore(options?: { pauseBackgroundSync?: boolean }) {
   const isOnline = useOnlineStatus();
+  const pauseBackgroundSyncRef = useRef(Boolean(options?.pauseBackgroundSync));
+  pauseBackgroundSyncRef.current = Boolean(options?.pauseBackgroundSync);
 
   // Check URL query params for invite-link auto-login once during initialization
   const initialUrlInvite = useMemo(() => readInviteParamsFromUrl(), []);
@@ -858,6 +860,14 @@ export function useBabyStore() {
         return { ok: false, message: '目前處於離線狀態，無法拉取雲端資料' };
       }
 
+      // Skip silent background pulls while the user has an edit modal open so form fields are never disrupted
+      if (silent && pauseBackgroundSyncRef.current) {
+        return {
+          ok: true,
+          message: '編輯彈窗開啟中，暫停背景同步覆蓋',
+        };
+      }
+
       // Strict In-flight Lock: skip overlapping pull while any pull/push is already in progress
       if (isSyncingRef.current) {
         return {
@@ -890,9 +900,14 @@ export function useBabyStore() {
           throw new Error(json?.error || '回傳格式錯誤，請確認 GAS 程式碼與金鑰');
         }
 
-        // Guard against overwriting newer local edits made while this GET was in flight
-        if (!forcePurgeDemo && (mutationEpochRef.current !== startedEpoch || pendingPushSnapshotRef.current)) {
-          return { ok: true, message: '偵測到本機有較新變更，已保留最新紀錄' };
+        // Guard against overwriting newer local edits or an actively open edit modal while GET was in flight
+        if (
+          !forcePurgeDemo &&
+          (mutationEpochRef.current !== startedEpoch ||
+            pendingPushSnapshotRef.current ||
+            (silent && pauseBackgroundSyncRef.current))
+        ) {
+          return { ok: true, message: '偵測到本機正在編輯或有較新變更，已保留目前畫面' };
         }
 
         // Auto-archive & purge any local Demo Mode data the moment cloud connection succeeds!
@@ -1056,6 +1071,7 @@ export function useBabyStore() {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
       if (!navigator.onLine || !isValidGasUrl(gasUrlRef.current)) return;
       if (isSyncingRef.current) return;
+      if (pauseBackgroundSyncRef.current) return;
 
       const now = Date.now();
       if (!bypassCooldown && now - lastBackgroundPullAtRef.current < 2500) return;

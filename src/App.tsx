@@ -41,11 +41,6 @@ export default function App() {
     setNightThemeId,
     cycleThemeMode,
   } = useThemeMode();
-  const store = useBabyStore();
-
-  const todayKey = toLocalDateKey(new Date());
-  const [selectedDateKey, setSelectedDateKey] = useState<string>(todayKey);
-
   const [activeTab, setActiveTab] = useState<TabKey>('daily');
   const [sheetOpen, setSheetOpen] = useState(false);
   const [sheetType, setSheetType] = useState<LogType>('milk');
@@ -60,6 +55,12 @@ export default function App() {
   const [memberModalOpen, setMemberModalOpen] = useState(false);
   const [editingMember, setEditingMember] = useState<FamilyMember | null>(null);
   const [themePickerOpen, setThemePickerOpen] = useState(false);
+
+  const isAnyEditModalOpen = sheetOpen || babyModalOpen || memberModalOpen;
+  const store = useBabyStore({ pauseBackgroundSync: isAnyEditModalOpen });
+
+  const todayKey = toLocalDateKey(new Date());
+  const [selectedDateKey, setSelectedDateKey] = useState<string>(todayKey);
 
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 

@@ -298,12 +298,19 @@ export const AnalyticsTab: React.FC<AnalyticsTabProps> = ({
               每日目標 (ml)
             </label>
             <input
-              type="number"
-              min={100}
-              max={2000}
-              step={10}
+              type="text"
+              inputMode="numeric"
               value={targetInput}
-              onChange={(e) => setTargetInput(e.target.value)}
+              onChange={(e) => setTargetInput(e.target.value.replace(/\D/g, ''))}
+              onBlur={() => {
+                const parsed = Number(targetInput);
+                if (!targetInput.trim() || Number.isNaN(parsed)) {
+                  setTargetInput(String(profile.dailyMilkTargetMl || 750));
+                } else {
+                  setTargetInput(String(Math.max(100, Math.min(2000, Math.round(parsed)))));
+                }
+              }}
+              placeholder="例如 750"
               className="flex-1 min-h-[38px] px-2.5 rounded-lg bg-theme-card border border-theme-border text-sm font-num"
             />
             <button

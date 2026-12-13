@@ -297,13 +297,24 @@ export const GrowthHealthTab: React.FC<GrowthHealthTabProps> = ({
                   體重 (kg)
                 </label>
                 <input
-                  type="number"
-                  step="0.005"
-                  min="1"
-                  max="20"
+                  type="text"
+                  inputMode="decimal"
                   placeholder="例如 3.505"
                   value={gWeight}
-                  onChange={(e) => setGWeight(e.target.value)}
+                  onChange={(e) => {
+                    const cleaned = e.target.value.replace(/[^0-9.]/g, '');
+                    const parts = cleaned.split('.');
+                    setGWeight(parts.length <= 2 ? cleaned : `${parts[0]}.${parts.slice(1).join('')}`);
+                  }}
+                  onBlur={() => {
+                    if (!gWeight.trim()) return;
+                    const parsed = Number(gWeight);
+                    if (Number.isNaN(parsed)) {
+                      setGWeight('');
+                    } else {
+                      setGWeight(String(Math.max(1, Math.min(20, parsed))));
+                    }
+                  }}
                   className="w-full min-h-[40px] px-3 rounded-xl bg-theme-card border border-theme-border text-sm font-num"
                 />
               </div>
@@ -312,13 +323,24 @@ export const GrowthHealthTab: React.FC<GrowthHealthTabProps> = ({
                   身高 (cm)
                 </label>
                 <input
-                  type="number"
-                  step="0.1"
-                  min="35"
-                  max="100"
+                  type="text"
+                  inputMode="decimal"
                   placeholder="例如 59.0"
                   value={gHeight}
-                  onChange={(e) => setGHeight(e.target.value)}
+                  onChange={(e) => {
+                    const cleaned = e.target.value.replace(/[^0-9.]/g, '');
+                    const parts = cleaned.split('.');
+                    setGHeight(parts.length <= 2 ? cleaned : `${parts[0]}.${parts.slice(1).join('')}`);
+                  }}
+                  onBlur={() => {
+                    if (!gHeight.trim()) return;
+                    const parsed = Number(gHeight);
+                    if (Number.isNaN(parsed)) {
+                      setGHeight('');
+                    } else {
+                      setGHeight(String(Math.max(35, Math.min(100, parsed))));
+                    }
+                  }}
                   className="w-full min-h-[40px] px-3 rounded-xl bg-theme-card border border-theme-border text-sm font-num"
                 />
               </div>
@@ -327,13 +349,24 @@ export const GrowthHealthTab: React.FC<GrowthHealthTabProps> = ({
                   頭圍 (cm)
                 </label>
                 <input
-                  type="number"
-                  step="0.1"
-                  min="25"
-                  max="60"
+                  type="text"
+                  inputMode="decimal"
                   placeholder="例如 39.5"
                   value={gHead}
-                  onChange={(e) => setGHead(e.target.value)}
+                  onChange={(e) => {
+                    const cleaned = e.target.value.replace(/[^0-9.]/g, '');
+                    const parts = cleaned.split('.');
+                    setGHead(parts.length <= 2 ? cleaned : `${parts[0]}.${parts.slice(1).join('')}`);
+                  }}
+                  onBlur={() => {
+                    if (!gHead.trim()) return;
+                    const parsed = Number(gHead);
+                    if (Number.isNaN(parsed)) {
+                      setGHead('');
+                    } else {
+                      setGHead(String(Math.max(25, Math.min(60, parsed))));
+                    }
+                  }}
                   className="w-full min-h-[40px] px-3 rounded-xl bg-theme-card border border-theme-border text-sm font-num"
                 />
               </div>

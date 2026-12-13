@@ -43,51 +43,84 @@ export const BabyProfileModal: React.FC<BabyProfileModalProps> = ({
   onDelete,
 }) => {
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const wasOpenRef = useRef(false);
+  const editingBabyRef = useRef(editingBaby);
+  editingBabyRef.current = editingBaby;
 
   const [name, setName] = useState('');
   const [gender, setGender] = useState<BabyGender>('boy');
   const [birthDate, setBirthDate] = useState(() => toLocalDateKey(new Date()));
   const [avatarDataUrl, setAvatarDataUrl] = useState<string | undefined>(undefined);
-  const [feedingIntervalHours, setFeedingIntervalHours] = useState<FeedingIntervalHours>(3);
+  const [feedingIntervalStr, setFeedingIntervalStr] = useState<string>('3');
   const [feedPrepReminderMinutes, setFeedPrepReminderMinutes] =
     useState<FeedPrepReminderMinutes>(10);
   const [supplementsRaw, setSupplementsRaw] = useState('寶乖亞 D3 益生菌');
-  const [dailyMilkTargetMl, setDailyMilkTargetMl] = useState(780);
+  const [dailyMilkTargetStr, setDailyMilkTargetStr] = useState<string>('780');
   const [compressing, setCompressing] = useState(false);
   const [avatarError, setAvatarError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
+  const sanitizeDecimalInput = (raw: string): string => {
+    const cleaned = raw.replace(/[^0-9.]/g, '');
+    const parts = cleaned.split('.');
+    return parts.length <= 2 ? cleaned : `${parts[0]}.${parts.slice(1).join('')}`;
+  };
+
+  const resolveFeedingInterval = (rawStr: string, fallback = 3): FeedingIntervalHours => {
+    const parsed = Number(rawStr);
+    if (!rawStr.trim() || Number.isNaN(parsed)) return fallback;
+    const rounded = Math.round(parsed * 2) / 2;
+    return Math.min(8, Math.max(1.5, rounded));
+  };
+
+  const resolveDailyMilkTarget = (rawStr: string, fallback = 750): number => {
+    const parsed = Number(rawStr);
+    if (!rawStr.trim() || Number.isNaN(parsed)) return fallback;
+    return Math.max(100, Math.min(2000, Math.round(parsed)));
+  };
+
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
+    }
+    if (wasOpenRef.current) return;
+    wasOpenRef.current = true;
+
+    const currentBaby = editingBabyRef.current;
     setConfirmDelete(false);
     setAvatarError(null);
-    if (editingBaby) {
-      setName(editingBaby.name);
-      setGender(editingBaby.gender);
-      setBirthDate(editingBaby.birthDate);
-      setAvatarDataUrl(editingBaby.avatarDataUrl);
-      setFeedingIntervalHours(editingBaby.feedingIntervalHours || 3);
+    if (currentBaby) {
+      setName(currentBaby.name);
+      setGender(currentBaby.gender);
+      setBirthDate(currentBaby.birthDate);
+      setAvatarDataUrl(currentBaby.avatarDataUrl);
+      setFeedingIntervalStr(String(currentBaby.feedingIntervalHours || 3));
       setFeedPrepReminderMinutes(
-        editingBaby.feedPrepReminderMinutes !== undefined
-          ? editingBaby.feedPrepReminderMinutes
+        currentBaby.feedPrepReminderMinutes !== undefined
+          ? currentBaby.feedPrepReminderMinutes
           : 10
       );
-      setSupplementsRaw((editingBaby.dailySupplements || ['寶乖亞 D3 益生菌']).join(', '));
-      setDailyMilkTargetMl(editingBaby.dailyMilkTargetMl || 780);
+      setSupplementsRaw((currentBaby.dailySupplements || ['寶乖亞 D3 益生菌']).join(', '));
+      setDailyMilkTargetStr(String(currentBaby.dailyMilkTargetMl || 780));
     } else {
       setName('');
       setGender('girl');
       setBirthDate(toLocalDateKey(new Date()));
       setAvatarDataUrl(undefined);
-      setFeedingIntervalHours(3);
+      setFeedingIntervalStr('3');
       setFeedPrepReminderMinutes(10);
       setSupplementsRaw('寶乖亞 D3 益生菌');
-      setDailyMilkTargetMl(720);
+      setDailyMilkTargetStr('720');
     }
-  }, [open, editingBaby]);
+  }, [open]);
 
   if (!open) return null;
 
+  const currentFeedingInterval = resolveFeedingInterval(
+    feedingIntervalStr,
+    editingBaby?.feedingIntervalHours || 3
+  );
   const agePreview = calculateBabyAge(birthDate);
   const parsedSupplements = parseSupplementsInput(supplementsRaw);
 
@@ -110,29 +143,36 @@ export const BabyProfileModal: React.FC<BabyProfileModalProps> = ({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const cleanName = name.trim() || '小寶貝';
+    const validatedInterval = resolveFeedingInterval(
+      feedingIntervalStr,
+      editingBaby?.feedingIntervalHours || 3
+    );
+    const validatedMilkTarget = resolveDailyMilkTarget(
+      dailyMilkTargetStr,
+      editingBaby?.dailyMilkTargetMl || 750
+    );
     const baby: BabyProfile = {
       id: editingBaby?.id || `baby-${Date.now()}`,
       name: cleanName,
       gender,
       birthDate,
       avatarDataUrl,
-      feedingIntervalHours: Math.min(8, Math.max(1.5, Math.round(feedingIntervalHours * 2) / 2)),
+      feedingIntervalHours: validatedInterval,
       feedReminderEnabled: editingBaby?.feedReminderEnabled,
       feedPrepReminderMinutes,
       dailySupplements: parsedSupplements.length > 0 ? parsedSupplements : ['寶乖亞 D3 益生菌'],
       supplementReminders: editingBaby?.supplementReminders,
       tempReminder: editingBaby?.tempReminder,
-      dailyMilkTargetMl: Math.max(100, Math.min(2000, Number(dailyMilkTargetMl) || 750)),
+      dailyMilkTargetMl: validatedMilkTarget,
     };
     onSave(baby);
     onClose();
   };
 
   const adjustInterval = (delta: number) => {
-    setFeedingIntervalHours((curr) => {
-      const next = Math.round((curr + delta) * 2) / 2;
-      return Math.min(8, Math.max(1.5, next));
-    });
+    const base = resolveFeedingInterval(feedingIntervalStr, 3);
+    const next = Math.min(8, Math.max(1.5, Math.round((base + delta) * 2) / 2));
+    setFeedingIntervalStr(String(next));
   };
 
   const initial = (name || '寶').trim().slice(0, 1);
@@ -317,9 +357,9 @@ export const BabyProfileModal: React.FC<BabyProfileModalProps> = ({
                   <button
                     key={hrs}
                     type="button"
-                    onClick={() => setFeedingIntervalHours(hrs)}
+                    onClick={() => setFeedingIntervalStr(String(hrs))}
                     className={`min-h-[42px] rounded-xl text-xs font-num font-semibold border transition-colors ${
-                      feedingIntervalHours === hrs
+                      feedingIntervalStr.trim() !== '' && currentFeedingInterval === hrs
                         ? 'bg-[#E09F67] dark:bg-[#C68652] text-white border-transparent'
                         : 'bg-theme-bg border-theme-border'
                     }`}
@@ -329,33 +369,52 @@ export const BabyProfileModal: React.FC<BabyProfileModalProps> = ({
                 ))}
               </div>
 
-              {/* Custom Interval Fine-Tuning Control (+/- 0.5h, 1.5h - 8h) */}
+              {/* Custom Interval Fine-Tuning Control (+/- 0.5h or direct input, 1.5h - 8h) */}
               <div className="rounded-xl bg-theme-bg border border-theme-border px-3 py-2 flex items-center justify-between gap-2">
                 <div className="min-w-0">
                   <div className="text-xs font-semibold text-theme-text">
                     自訂間隔
                   </div>
                   <div className="text-[10px] text-theme-muted">
-                    每次微調 0.5h（支援 1.5h – 8h）
+                    可微調或直接輸入（1.5h – 8h）
                   </div>
                 </div>
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex items-center gap-1.5 shrink-0">
                   <button
                     type="button"
                     onClick={() => adjustInterval(-0.5)}
-                    disabled={feedingIntervalHours <= 1.5}
+                    disabled={currentFeedingInterval <= 1.5}
                     aria-label="減少 0.5 小時"
                     className="w-9 h-9 rounded-xl bg-theme-card border border-theme-border flex items-center justify-center text-theme-text active:scale-95 transition-transform disabled:opacity-40"
                   >
                     <Minus className="w-4 h-4" />
                   </button>
-                  <div className="min-w-[66px] text-center font-num text-sm font-bold text-[#C88449] dark:text-[#E3AF80]">
-                    {feedingIntervalHours} 小時
+                  <div className="flex items-center gap-1 px-2 py-1 rounded-xl bg-theme-card border border-theme-border focus-within:ring-2 focus-within:ring-[#E09F67]">
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={feedingIntervalStr}
+                      onChange={(e) => setFeedingIntervalStr(sanitizeDecimalInput(e.target.value))}
+                      onBlur={() =>
+                        setFeedingIntervalStr(
+                          String(
+                            resolveFeedingInterval(
+                              feedingIntervalStr,
+                              editingBaby?.feedingIntervalHours || 3
+                            )
+                          )
+                        )
+                      }
+                      aria-label="自訂喝奶間隔小時"
+                      placeholder="3"
+                      className="w-9 text-center font-num text-sm font-bold text-[#C88449] dark:text-[#E3AF80] bg-transparent focus:outline-none"
+                    />
+                    <span className="text-xs font-semibold text-theme-muted">小時</span>
                   </div>
                   <button
                     type="button"
                     onClick={() => adjustInterval(0.5)}
-                    disabled={feedingIntervalHours >= 8}
+                    disabled={currentFeedingInterval >= 8}
                     aria-label="增加 0.5 小時"
                     className="w-9 h-9 rounded-xl bg-theme-card border border-theme-border flex items-center justify-center text-theme-text active:scale-95 transition-transform disabled:opacity-40"
                   >
@@ -394,12 +453,21 @@ export const BabyProfileModal: React.FC<BabyProfileModalProps> = ({
                 每日目標奶量 (ml)
               </label>
               <input
-                type="number"
-                min={100}
-                max={2000}
-                step={10}
-                value={dailyMilkTargetMl}
-                onChange={(e) => setDailyMilkTargetMl(Number(e.target.value) || 750)}
+                type="text"
+                inputMode="numeric"
+                value={dailyMilkTargetStr}
+                onChange={(e) => setDailyMilkTargetStr(e.target.value.replace(/\D/g, ''))}
+                onBlur={() =>
+                  setDailyMilkTargetStr(
+                    String(
+                      resolveDailyMilkTarget(
+                        dailyMilkTargetStr,
+                        editingBaby?.dailyMilkTargetMl || 750
+                      )
+                    )
+                  )
+                }
+                placeholder="例如 750"
                 className="w-full min-h-[44px] px-3.5 rounded-xl bg-theme-bg border border-theme-border text-sm font-num"
               />
             </div>

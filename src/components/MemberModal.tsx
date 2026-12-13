@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { CalendarDays, KeyRound, Shield, ShieldCheck, Trash2, X } from 'lucide-react';
 import { generateInviteToken } from '../hooks/useBabyStore';
 import { FamilyMember, MemberRole, MemberStatus, ViewDaysLimit } from '../types/baby';
@@ -24,14 +24,24 @@ export const MemberModal: React.FC<MemberModalProps> = ({
   const [viewDaysLimit, setViewDaysLimit] = useState<ViewDaysLimit>(7);
   const [adminNote, setAdminNote] = useState('');
 
+  const wasOpenRef = useRef(false);
+  const editingMemberRef = useRef(editingMember);
+  editingMemberRef.current = editingMember;
+
   useEffect(() => {
-    if (!open) return;
-    if (editingMember) {
-      setName(editingMember.name);
-      setRole(editingMember.role);
-      setStatus(editingMember.status);
-      setViewDaysLimit(editingMember.role === 'admin' ? null : editingMember.viewDaysLimit);
-      setAdminNote(editingMember.adminNote || '');
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
+    }
+    if (wasOpenRef.current) return;
+    wasOpenRef.current = true;
+    const currentMember = editingMemberRef.current;
+    if (currentMember) {
+      setName(currentMember.name);
+      setRole(currentMember.role);
+      setStatus(currentMember.status);
+      setViewDaysLimit(currentMember.role === 'admin' ? null : currentMember.viewDaysLimit);
+      setAdminNote(currentMember.adminNote || '');
     } else {
       setName('');
       setRole('collaborator');
@@ -39,7 +49,7 @@ export const MemberModal: React.FC<MemberModalProps> = ({
       setViewDaysLimit(7);
       setAdminNote('');
     }
-  }, [open, editingMember]);
+  }, [open]);
 
   if (!open) return null;
 

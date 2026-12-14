@@ -16,12 +16,10 @@ import {
   Clock,
   Copy,
   Droplets,
-  Mic,
   Milk,
   Moon,
   Pill,
   Plus,
-  Sparkles,
   Square,
   Thermometer,
   Trash2,
@@ -51,6 +49,7 @@ import {
   toLocalDateKey,
 } from '../utils/formatters';
 import { handleDriveImageError, resolveLogPhotoUrl } from '../utils/imageCompress';
+import { extractPhotoEntries } from '../utils/photoEntries';
 import { DateNavigatorBar } from './DateNavigatorBar';
 import { HandoverPinCard } from './HandoverPinCard';
 import {
@@ -59,6 +58,7 @@ import {
   ReminderCenterTab,
   ReminderSettingsPatch,
 } from './NextFeedReminderModal';
+import { PhotoLightboxModal } from './PhotoLightboxModal';
 
 interface DailyLogTabProps {
   profile: BabyProfile;
@@ -76,9 +76,11 @@ interface DailyLogTabProps {
   onSaveHandoverNote: (nextNote: string) => void;
   onSaveFeedReminderSettings: (patch: ReminderSettingsPatch) => void;
   onOpenQuickAdd: (type: LogType) => void;
-  onOpenAiModal: (mode: 'voice' | 'text') => void;
+  onOpenAlbumTab: () => void;
   onEditItem: (item: DailyLogItem) => void;
   onDeleteItem: (id: string) => void;
+  onSavePhotoNote?: (log: DailyLogItem, nextNote: string) => void;
+  onPhotoEditingChange?: (isEditing: boolean) => void;
   onQuickRepeatMilk: (item: MilkLogItem) => void;
   onQuickCheckSupplement: (supplementName: string) => void;
   onUncheckSupplement: (supplementName: string, logIds: string[]) => void;
@@ -321,9 +323,11 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
   onSaveHandoverNote,
   onSaveFeedReminderSettings,
   onOpenQuickAdd,
-  onOpenAiModal,
+  onOpenAlbumTab,
   onEditItem,
   onDeleteItem,
+  onSavePhotoNote,
+  onPhotoEditingChange,
   onQuickRepeatMilk,
   onQuickCheckSupplement,
   onUncheckSupplement,
@@ -339,7 +343,9 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
     setReminderModalTab(tab);
     setReminderModalOpen(true);
   };
-  const [lightboxPhoto, setLightboxPhoto] = useState<string | null>(null);
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  const allBabyPhotos = useMemo(() => extractPhotoEntries(logs), [logs]);
+  const featuredPhotos = useMemo(() => allBabyPhotos.slice(0, 5), [allBabyPhotos]);
   const [pendingDeleteItem, setPendingDeleteItem] = useState<{
     id: string;
     title: string;
@@ -950,7 +956,9 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
     } else if (item.type === 'pump') {
       parts.push(`左 ${item.leftMl} / 右 ${item.rightMl} ml`);
     }
-    if (item.note) parts.push(item.note);
+    if (item.note && (item.type !== 'photo' || item.note !== item.caption)) {
+      parts.push(item.note);
+    }
     return parts.join(' · ');
   };
 
@@ -1493,39 +1501,79 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
         </div>
       </section>
 
-      {/* 4. AI Smart Lazy Log Splitter Card (Voice AI + Text AI) */}
+      {/* 4. Featured Baby Album Wall (replaces legacy AI card) */}
       <section
-        aria-label="AI 智慧懶人拆單"
-        className="rounded-2xl bg-theme-card border border-theme-border p-3.5 space-y-2.5"
+        aria-label="寶寶成長相簿精選牆"
+        className="rounded-2xl bg-theme-card border border-theme-border p-3.5 space-y-3"
       >
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-1.5 text-xs font-bold text-theme-text">
-            <Sparkles className="w-4 h-4 text-[#E09F67]" />
-            <span>AI 智慧懶人拆單</span>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 text-xs font-bold text-theme-text min-w-0">
+            <Camera className="w-4 h-4 text-[#8C705A] dark:text-[#C4A892] shrink-0" />
+            <span className="truncate">寶寶成長相簿</span>
           </div>
-          <span className="text-[11px] text-theme-muted">
-            一句話自動拆成多筆紀錄
-          </span>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => onOpenQuickAdd('photo')}
+              className="min-h-[30px] px-2.5 rounded-lg bg-theme-accent text-white text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap active:scale-95 transition-transform"
+            >
+              <Plus className="w-3 h-3" />
+              <span>隨手拍</span>
+            </button>
+            <button
+              type="button"
+              onClick={onOpenAlbumTab}
+              className="min-h-[30px] px-2 rounded-lg bg-theme-bg border border-theme-border text-[11px] font-semibold text-theme-accent-strong flex items-center gap-0.5 whitespace-nowrap active:scale-95 transition-transform"
+            >
+              <span>全部相簿 ({allBabyPhotos.length})</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-2">
+        {featuredPhotos.length === 0 ? (
           <button
             type="button"
-            onClick={() => onOpenAiModal('voice')}
-            className="min-h-[46px] px-3 rounded-xl bg-theme-accent text-white text-xs font-semibold flex items-center justify-center gap-1.5 active:scale-[0.98] transition-transform whitespace-nowrap"
+            onClick={() => onOpenQuickAdd('photo')}
+            className="w-full py-5 px-3 rounded-xl border border-dashed border-theme-border bg-theme-bg/70 hover:bg-theme-hover text-center space-y-1 transition-colors"
           >
-            <Mic className="w-4 h-4 shrink-0" />
-            <span>語音 AI 秒記</span>
+            <div className="text-xs font-semibold text-theme-text">
+              還沒留下 {profile.name} 的成長照片
+            </div>
+            <div className="text-[11px] text-theme-muted">
+              點擊立即拍下或挑選一張生活照，同步收錄進家庭相簿
+            </div>
           </button>
-          <button
-            type="button"
-            onClick={() => onOpenAiModal('text')}
-            className="min-h-[46px] px-3 rounded-xl bg-theme-bg border border-theme-border text-theme-text text-xs font-semibold flex items-center justify-center gap-1.5 active:scale-[0.98] transition-transform whitespace-nowrap"
-          >
-            <Sparkles className="w-4 h-4 text-[#E09F67] shrink-0" />
-            <span>文字 AI 拆單</span>
-          </button>
-        </div>
+        ) : (
+          <div className="flex items-center gap-2 overflow-x-auto pb-0.5 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            {featuredPhotos.map((entry, idx) => (
+              <button
+                key={entry.id}
+                type="button"
+                onClick={() => setLightboxIndex(idx)}
+                aria-label={`檢視 ${entry.shortDate} ${entry.caregiver} 拍攝的照片`}
+                className="relative w-[82px] h-[82px] shrink-0 rounded-xl overflow-hidden border border-theme-border bg-theme-bg active:scale-95 transition-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-theme-accent"
+              >
+                <img
+                  src={entry.src}
+                  alt={entry.captionOrTitle}
+                  loading="lazy"
+                  referrerPolicy="no-referrer"
+                  onError={handleDriveImageError}
+                  className="w-full h-full object-cover"
+                />
+                <div className="absolute inset-x-0 bottom-0 h-9 bg-gradient-to-t from-black/70 via-black/25 to-transparent pointer-events-none" />
+                <span className="absolute top-1 right-1 px-1.5 py-0.5 rounded-md bg-black/50 backdrop-blur-[2px] text-[9px] font-semibold text-white max-w-[68px] truncate">
+                  {entry.caregiver}
+                </span>
+                <span className="absolute bottom-1 left-1.5 text-[10px] font-num font-semibold text-white drop-shadow-xs">
+                  {entry.shortDate}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
       </section>
 
       {/* 5. Timeline & Copy 24h Handover Summary */}
@@ -1566,7 +1614,7 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
                   : `${selectedDateKey} 尚無紀錄，點擊新增第一筆吧！`}
               </p>
               <p className="text-xs text-[#8A9890] mt-1">
-                點擊上方快捷紀錄按鈕或使用「AI 智慧懶人拆單」快速新增
+                點擊上方快捷按鈕即可快速新增喝奶、尿布或隨手拍紀錄
               </p>
             </div>
           ) : (
@@ -1593,7 +1641,12 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
                       subline: rowSubline,
                     })
                   }
-                  onPreviewPhoto={(src) => setLightboxPhoto(src)}
+                  onPreviewPhoto={() => {
+                    const foundIdx = allBabyPhotos.findIndex((p) => p.id === item.id);
+                    if (foundIdx >= 0) {
+                      setLightboxIndex(foundIdx);
+                    }
+                  }}
                 />
               );
             })
@@ -1710,31 +1763,17 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
         onTriggerTestBanner={(msg) => setInAppAlertBanner(msg)}
       />
 
-      {/* Photo Lightbox Modal */}
-      {lightboxPhoto && (
-        <div
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4"
-          onClick={() => setLightboxPhoto(null)}
-        >
-          <div className="relative max-w-md w-full" onClick={(e) => e.stopPropagation()}>
-            <button
-              type="button"
-              onClick={() => setLightboxPhoto(null)}
-              aria-label="關閉照片預覽"
-              className="absolute -top-12 right-0 w-10 h-10 rounded-full bg-white/15 text-white flex items-center justify-center"
-            >
-              <X className="w-5 h-5" />
-            </button>
-            <img
-              src={lightboxPhoto}
-              alt="寶寶照顧現場照片大圖"
-              referrerPolicy="no-referrer"
-              onError={handleDriveImageError}
-              className="w-full max-h-[75vh] object-contain rounded-2xl shadow-2xl"
-            />
-          </div>
-        </div>
-      )}
+      {/* Swipeable Photo Lightbox Modal */}
+      <PhotoLightboxModal
+        photos={allBabyPhotos}
+        currentIndex={lightboxIndex}
+        babyName={profile.name}
+        babyBirthDate={profile.birthDate}
+        onChangeIndex={setLightboxIndex}
+        onClose={() => setLightboxIndex(null)}
+        onSaveNote={onSavePhotoNote}
+        onEditingChange={onPhotoEditingChange}
+      />
     </div>
   );
 };

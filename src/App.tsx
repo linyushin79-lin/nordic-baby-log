@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
-import { WifiOff } from 'lucide-react';
-import { AiSmartLogModal } from './components/AiSmartLogModal';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Bell, Camera, MessageCircle, WifiOff, X } from 'lucide-react';
 import { AnalyticsTab } from './components/AnalyticsTab';
+import { BabyAlbumTab } from './components/BabyAlbumTab';
 import { BabyProfileModal } from './components/BabyProfileModal';
 import { BabySwitcherBar } from './components/BabySwitcherBar';
 import { BottomNav } from './components/BottomNav';
@@ -10,11 +10,13 @@ import { DisabledAccessScreen } from './components/DisabledAccessScreen';
 import { FamilySyncTab } from './components/FamilySyncTab';
 import { GrowthHealthTab } from './components/GrowthHealthTab';
 import { MemberModal } from './components/MemberModal';
+import { PhotoLightboxModal } from './components/PhotoLightboxModal';
 import { QuickEntrySheet } from './components/QuickEntrySheet';
 import { ThemePickerModal } from './components/ThemePickerModal';
 import { TopBar } from './components/TopBar';
 import { getDayThemeById, getNightThemeById } from './data/themes';
 import { useBabyStore } from './hooks/useBabyStore';
+import { useCollabNotify } from './hooks/useCollabNotify';
 import { useThemeMode } from './hooks/useThemeMode';
 import {
   BabyProfile,
@@ -28,6 +30,18 @@ import {
   TabKey,
 } from './types/baby';
 import { toLocalDateKey } from './utils/formatters';
+import { handleDriveImageError } from './utils/imageCompress';
+import {
+  applyCaptionUpdateToLog,
+  buildLineShareUrl,
+  extractPhotoEntries,
+} from './utils/photoEntries';
+
+interface ToastState {
+  id: number;
+  msg: string;
+  lineShareUrl?: string;
+}
 
 export default function App() {
   const {
@@ -41,13 +55,11 @@ export default function App() {
     setNightThemeId,
     cycleThemeMode,
   } = useThemeMode();
+
   const [activeTab, setActiveTab] = useState<TabKey>('daily');
   const [sheetOpen, setSheetOpen] = useState(false);
   const [sheetType, setSheetType] = useState<LogType>('milk');
   const [editingItem, setEditingItem] = useState<DailyLogItem | null>(null);
-
-  const [aiModalOpen, setAiModalOpen] = useState(false);
-  const [aiModalMode, setAiModalMode] = useState<'voice' | 'text'>('text');
 
   const [babyModalOpen, setBabyModalOpen] = useState(false);
   const [editingBaby, setEditingBaby] = useState<BabyProfile | null>(null);
@@ -56,13 +68,45 @@ export default function App() {
   const [editingMember, setEditingMember] = useState<FamilyMember | null>(null);
   const [themePickerOpen, setThemePickerOpen] = useState(false);
 
-  const isAnyEditModalOpen = sheetOpen || babyModalOpen || memberModalOpen;
-  const store = useBabyStore({ pauseBackgroundSync: isAnyEditModalOpen });
+  const [collabLightboxIndex, setCollabLightboxIndex] = useState<number | null>(null);
+  const [isPhotoCaptionEditing, setIsPhotoCaptionEditing] = useState(false);
+
+  const collabNotify = useCollabNotify();
+  const caregiverRef = useRef('媽媽');
+
+  const { processPulledLogs, activeBanner, dismissBanner } = collabNotify;
+
+  const handleCloudPullData = useCallback(
+    (pulledLogs: DailyLogItem[], info: { isReset: boolean }) => {
+      processPulledLogs(pulledLogs, caregiverRef.current, {
+        isReset: info.isReset,
+      });
+    },
+    [processPulledLogs]
+  );
+
+  const isAnyEditModalOpen =
+    sheetOpen || babyModalOpen || memberModalOpen || isPhotoCaptionEditing;
+  const store = useBabyStore({
+    pauseBackgroundSync: isAnyEditModalOpen,
+    onCloudPullData: handleCloudPullData,
+  });
+  caregiverRef.current = store.caregiver;
 
   const todayKey = toLocalDateKey(new Date());
   const [selectedDateKey, setSelectedDateKey] = useState<string>(todayKey);
 
-  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [toast, setToast] = useState<ToastState | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  // Auto-dismiss incoming collaboration banner after 10 seconds
+  useEffect(() => {
+    if (!activeBanner) return;
+    const id = window.setTimeout(() => {
+      dismissBanner();
+    }, 10_000);
+    return () => window.clearTimeout(id);
+  }, [activeBanner, dismissBanner]);
 
   // Enforce collaborator date window if active member has viewDaysLimit
   useEffect(() => {
@@ -71,12 +115,32 @@ export default function App() {
     }
   }, [store.minAllowedDateKey, selectedDateKey, todayKey]);
 
-  const showToast = (msg: string) => {
-    setToastMsg(msg);
-    window.setTimeout(() => {
-      setToastMsg((curr) => (curr === msg ? null : curr));
-    }, 2400);
+  const showToast = useCallback((msg: string, lineShareUrl?: string) => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    const id = Date.now();
+    setToast({ id, msg, lineShareUrl });
+    const durationMs = lineShareUrl ? 6500 : 2500;
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast((curr) => (curr && curr.id === id ? null : curr));
+      toastTimerRef.current = null;
+    }, durationMs);
+  }, []);
+
+  const dismissToast = () => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setToast(null);
   };
+
+  const allActiveBabyPhotos = useMemo(
+    () => extractPhotoEntries(store.activeBabyLogs),
+    [store.activeBabyLogs]
+  );
 
   const lastMilkDefaults = useMemo(() => {
     let latest: MilkLogItem | null = null;
@@ -119,6 +183,11 @@ export default function App() {
     );
   }
 
+  const maybeLineShareUrl = (item: DailyLogItem): string | undefined => {
+    if (!collabNotify.settings.showLineShareAfterSave) return undefined;
+    return buildLineShareUrl(store.activeBaby.name, store.caregiver, item);
+  };
+
   const handleOpenQuickAdd = (type: LogType) => {
     setEditingItem(null);
     setSheetType(type);
@@ -132,8 +201,13 @@ export default function App() {
   };
 
   const handleSaveLog = (item: DailyLogItem) => {
+    const isNew = !editingItem;
     store.upsertLog(item);
-    showToast(editingItem ? '已更新紀錄' : '已儲存新紀錄');
+    collabNotify.markLocalSaveSeen(item.timestamp);
+    showToast(
+      isNew ? '已儲存新紀錄' : '已更新紀錄',
+      isNew ? maybeLineShareUrl(item) : undefined
+    );
   };
 
   const handleDeleteLog = (id: string) => {
@@ -141,9 +215,17 @@ export default function App() {
     showToast('已刪除紀錄');
   };
 
+  const handleSavePhotoNote = (log: DailyLogItem, nextNote: string) => {
+    const updated = applyCaptionUpdateToLog(log, nextNote);
+    store.upsertLog(updated);
+    collabNotify.markLocalSaveSeen(updated.timestamp);
+    showToast(store.isCloudMode ? '已儲存照片備註並同步至雲端' : '已儲存照片備註');
+  };
+
   const handleQuickRepeatMilk = (item: MilkLogItem) => {
     store.upsertLog(item);
-    showToast('已快速寫入一餐相同規格');
+    collabNotify.markLocalSaveSeen(item.timestamp);
+    showToast('已快速寫入一餐相同規格', maybeLineShareUrl(item));
   };
 
   const handleQuickCheckSupplement = (supplementName: string) => {
@@ -166,7 +248,8 @@ export default function App() {
       dosage: isBioGaia ? '5 滴 (含 D3 400 IU)' : isD3 ? '1 滴 (400 IU)' : '每日 1 次',
     };
     store.upsertLog(log);
-    showToast(`已完成「${supplementName}」打卡！`);
+    collabNotify.markLocalSaveSeen(log.timestamp);
+    showToast(`已完成「${supplementName}」打卡！`, maybeLineShareUrl(log));
   };
 
   const handleUncheckSupplement = (supplementName: string, logIds: string[]) => {
@@ -177,13 +260,31 @@ export default function App() {
   const handleStopSleepTimer = (note?: string) => {
     const saved = store.stopSleepTimer(note);
     if (saved) {
-      showToast('已結束計時並儲存睡眠紀錄');
+      collabNotify.markLocalSaveSeen(saved.timestamp);
+      showToast('已結束計時並儲存睡眠紀錄', maybeLineShareUrl(saved));
     }
   };
 
-  const handleOpenAiModal = (mode: 'voice' | 'text') => {
-    setAiModalMode(mode);
-    setAiModalOpen(true);
+  const handleClickCollabBanner = () => {
+    const alert = collabNotify.activeBanner;
+    if (!alert) return;
+    collabNotify.dismissBanner();
+
+    if (alert.isPhoto) {
+      const idx = allActiveBabyPhotos.findIndex((p) => p.id === alert.log.id);
+      if (idx >= 0) {
+        setCollabLightboxIndex(idx);
+        return;
+      }
+      setActiveTab('album');
+      return;
+    }
+
+    const logDateKey = toLocalDateKey(new Date(alert.log.timestamp));
+    if (!store.minAllowedDateKey || logDateKey >= store.minAllowedDateKey) {
+      setSelectedDateKey(logDateKey);
+    }
+    setActiveTab('daily');
   };
 
   const handleCopyInviteLink = async (member: FamilyMember) => {
@@ -229,6 +330,59 @@ export default function App() {
     <div className="min-h-screen bg-theme-outer transition-colors duration-200">
       {/* Mobile-first centered app frame (max-w-md on desktop) */}
       <div className="max-w-md mx-auto min-h-screen bg-theme-bg text-theme-text sm:border-x sm:border-theme-border sm:shadow-[0_0_40px_rgba(47,62,54,0.08)] flex flex-col relative">
+        {/* Top Floating Incoming Collaboration Notification Banner */}
+        {collabNotify.activeBanner && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="fixed top-3 left-1/2 -translate-x-1/2 z-50 w-[calc(100%-24px)] max-w-[424px] rounded-2xl bg-theme-card border-2 border-theme-accent shadow-[0_10px_30px_rgba(47,62,54,0.22)] p-3 flex items-center gap-3"
+          >
+            <button
+              type="button"
+              onClick={handleClickCollabBanner}
+              className="flex items-center gap-3 flex-1 min-w-0 text-left focus-visible:outline-none"
+            >
+              {collabNotify.activeBanner.photoSrc ? (
+                <div className="w-11 h-11 rounded-xl overflow-hidden border border-theme-border shrink-0 bg-theme-bg">
+                  <img
+                    src={collabNotify.activeBanner.photoSrc}
+                    alt="協作新照片預覽"
+                    referrerPolicy="no-referrer"
+                    onError={handleDriveImageError}
+                    className="w-full h-full object-cover"
+                  />
+                </div>
+              ) : (
+                <div className="w-10 h-10 rounded-xl bg-theme-accent/15 text-theme-accent flex items-center justify-center shrink-0">
+                  {collabNotify.activeBanner.isPhoto ? (
+                    <Camera className="w-5 h-5" />
+                  ) : (
+                    <Bell className="w-5 h-5" />
+                  )}
+                </div>
+              )}
+
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-bold text-theme-text truncate">
+                  {collabNotify.activeBanner.title}
+                </div>
+                <div className="text-[11px] text-theme-accent-strong font-medium truncate mt-0.5">
+                  {collabNotify.activeBanner.subtitle}
+                </div>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={collabNotify.dismissBanner}
+              aria-label="關閉協作通知"
+              className="w-8 h-8 rounded-full flex items-center justify-center text-theme-muted hover:bg-theme-hover shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
         <TopBar
           profile={store.activeBaby}
           caregiver={store.caregiver}
@@ -249,7 +403,7 @@ export default function App() {
           }}
         />
 
-        {/* Top Multi-Baby Capsule Switcher */}
+        {/* Top Multi-Baby Capsule Switcher (visible across all 5 tabs including Album) */}
         <BabySwitcherBar
           babies={store.babies}
           activeBabyId={store.activeBaby.id}
@@ -314,9 +468,11 @@ export default function App() {
                 );
               }}
               onOpenQuickAdd={handleOpenQuickAdd}
-              onOpenAiModal={handleOpenAiModal}
+              onOpenAlbumTab={() => setActiveTab('album')}
               onEditItem={handleEditItem}
               onDeleteItem={handleDeleteLog}
+              onSavePhotoNote={handleSavePhotoNote}
+              onPhotoEditingChange={setIsPhotoCaptionEditing}
               onQuickRepeatMilk={handleQuickRepeatMilk}
               onQuickCheckSupplement={handleQuickCheckSupplement}
               onUncheckSupplement={handleUncheckSupplement}
@@ -325,6 +481,16 @@ export default function App() {
                 store.cancelSleepTimer();
                 showToast('已取消本次睡眠計時');
               }}
+            />
+          )}
+
+          {activeTab === 'album' && (
+            <BabyAlbumTab
+              profile={store.activeBaby}
+              logs={store.activeBabyLogs}
+              onOpenQuickPhoto={() => handleOpenQuickAdd('photo')}
+              onSavePhotoNote={handleSavePhotoNote}
+              onEditingChange={setIsPhotoCaptionEditing}
             />
           )}
 
@@ -398,6 +564,10 @@ export default function App() {
               isDark={isDark}
               dayThemeId={dayThemeId}
               nightThemeId={nightThemeId}
+              collabNotifySettings={collabNotify.settings}
+              notifPermission={collabNotify.notifPermission}
+              onUpdateCollabNotifySettings={collabNotify.updateSettings}
+              onRequestNotifPermission={collabNotify.requestNotificationPermission}
               onOpenEditBaby={(baby) => {
                 setEditingBaby(baby);
                 setBabyModalOpen(true);
@@ -466,11 +636,13 @@ export default function App() {
               onSelectNightTheme={handleSelectNightTheme}
               onResetDemo={() => {
                 store.resetToDemoData();
+                collabNotify.resetWatermark([]);
                 setSelectedDateKey(todayKey);
                 showToast('已重設為體驗範例資料');
               }}
               onArchiveAndClearDemo={async () => {
                 const res = await store.archiveAndClearDemoData();
+                collabNotify.resetWatermark(store.activeBabyLogs);
                 setSelectedDateKey(todayKey);
                 showToast(res.message);
                 return res;
@@ -530,21 +702,6 @@ export default function App() {
           }}
         />
 
-        {/* AI Smart Voice / Text Multi-Log Splitter Modal */}
-        <AiSmartLogModal
-          open={aiModalOpen}
-          initialMode={aiModalMode}
-          selectedDateKey={selectedDateKey}
-          todayKey={todayKey}
-          caregiver={store.caregiver}
-          geminiApiKey={store.geminiApiKey}
-          onClose={() => setAiModalOpen(false)}
-          onConfirmLogs={(items) => {
-            store.addMultipleLogs(items);
-            showToast(`AI 已成功寫入 ${items.length} 筆紀錄`);
-          }}
-        />
-
         {/* Add / Edit Baby Profile Modal */}
         <BabyProfileModal
           open={babyModalOpen}
@@ -599,14 +756,48 @@ export default function App() {
           onSelectNightTheme={handleSelectNightTheme}
         />
 
-        {/* Subtle Floating Toast */}
-        {toastMsg && (
+        {/* Lightbox triggered directly from Incoming Collab Photo Notification */}
+        <PhotoLightboxModal
+          photos={allActiveBabyPhotos}
+          currentIndex={collabLightboxIndex}
+          babyName={store.activeBaby.name}
+          babyBirthDate={store.activeBaby.birthDate}
+          onChangeIndex={setCollabLightboxIndex}
+          onClose={() => setCollabLightboxIndex(null)}
+          onSaveNote={handleSavePhotoNote}
+          onEditingChange={setIsPhotoCaptionEditing}
+        />
+
+        {/* Bottom Floating Toast (with optional 1-tap LINE Share Button after saving) */}
+        {toast && (
           <div
             role="status"
             aria-live="polite"
-            className="fixed bottom-20 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-2xl bg-theme-text text-theme-bg text-xs font-semibold shadow-lg whitespace-nowrap"
+            className="fixed bottom-20 left-1/2 -translate-x-1/2 z-50 max-w-[calc(100%-24px)] sm:max-w-[420px] px-3.5 py-2.5 rounded-2xl bg-theme-text text-theme-bg text-xs font-semibold shadow-xl flex items-center gap-2.5"
           >
-            {toastMsg}
+            <span className="truncate">{toast.msg}</span>
+            {toast.lineShareUrl && (
+              <>
+                <a
+                  href={toast.lineShareUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={dismissToast}
+                  className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[#06C755] hover:bg-[#05B34C] text-white text-[11px] font-bold whitespace-nowrap active:scale-95 transition-transform"
+                >
+                  <MessageCircle className="w-3.5 h-3.5" />
+                  <span>傳 LINE 通知對方</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={dismissToast}
+                  aria-label="關閉提示"
+                  className="shrink-0 w-6 h-6 rounded-full flex items-center justify-center opacity-75 hover:opacity-100"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </>
+            )}
           </div>
         )}
       </div>

@@ -370,10 +370,15 @@ function readInviteParamsFromUrl(): {
   };
 }
 
-export function useBabyStore(options?: { pauseBackgroundSync?: boolean }) {
+export function useBabyStore(options?: {
+  pauseBackgroundSync?: boolean;
+  onCloudPullData?: (logs: DailyLogItem[], info: { isReset: boolean }) => void;
+}) {
   const isOnline = useOnlineStatus();
   const pauseBackgroundSyncRef = useRef(Boolean(options?.pauseBackgroundSync));
   pauseBackgroundSyncRef.current = Boolean(options?.pauseBackgroundSync);
+  const onCloudPullDataRef = useRef(options?.onCloudPullData);
+  onCloudPullDataRef.current = options?.onCloudPullData;
 
   // Check URL query params for invite-link auto-login once during initialization
   const initialUrlInvite = useMemo(() => readInviteParamsFromUrl(), []);
@@ -970,6 +975,11 @@ export function useBabyStore(options?: { pauseBackgroundSync?: boolean }) {
           setLastSyncedAt(new Date().toISOString());
           setSyncError(null);
 
+          // Notify collaboration watcher (silent watermark reset on first bind / demo purge)
+          onCloudPullDataRef.current?.(cloudData.logs, {
+            isReset: hadLocalDemo || forcePurgeDemo,
+          });
+
           if (strippedLegacyCloudDemo) {
             initEmptyPayloadAfterUnlock = cloudData;
             return {
@@ -988,6 +998,7 @@ export function useBabyStore(options?: { pauseBackgroundSync?: boolean }) {
           // Always initialize a spotless empty production payload (logs: [])
           const cleanEmpty = normalizePayload(createEmptyCloudPayload());
           setData(cleanEmpty);
+          onCloudPullDataRef.current?.([], { isReset: true });
           persistData(cleanEmpty);
           persistQueue([]);
           setActiveBabyIdState(cleanEmpty.babies![0].id);

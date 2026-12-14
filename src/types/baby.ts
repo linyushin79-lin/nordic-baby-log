@@ -1,4 +1,4 @@
-export type TabKey = 'daily' | 'analytics' | 'growth' | 'family';
+export type TabKey = 'daily' | 'album' | 'analytics' | 'growth' | 'family';
 
 export type ThemeMode = 'auto' | 'light' | 'dark';
 
@@ -278,3 +278,11 @@ export interface OfflineQueueItem {
 }
 
 export type SyncStatus = 'demo' | 'synced' | 'syncing' | 'offline_pending' | 'error';
+
+export type CollabNotifyTrigger = 'photo_only' | 'all_logs';
+
+export interface CollabNotifySettings {
+  enabled: boolean;
+  trigger: CollabNotifyTrigger;
+  showLineShareAfterSave: boolean;
+}

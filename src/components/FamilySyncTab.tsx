@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Baby,
+  Bell,
   CalendarDays,
+  Camera,
   Check,
   ChevronDown,
   ChevronUp,
@@ -15,6 +17,7 @@ import {
   KeyRound,
   Link2,
   LogOut,
+  MessageCircle,
   Palette,
   Pencil,
   Pill,
@@ -33,6 +36,7 @@ import { getDayThemeById, getNightThemeById } from '../data/themes';
 import { isValidGasUrl, parseInviteLinkString } from '../hooks/useBabyStore';
 import {
   BabyProfile,
+  CollabNotifySettings,
   DayThemeId,
   FamilyMember,
   InviteSession,
@@ -68,6 +72,10 @@ interface FamilySyncTabProps {
   isDark: boolean;
   dayThemeId: DayThemeId;
   nightThemeId: NightThemeId;
+  collabNotifySettings: CollabNotifySettings;
+  notifPermission: NotificationPermission | 'unsupported';
+  onUpdateCollabNotifySettings: (patch: Partial<CollabNotifySettings>) => void;
+  onRequestNotifPermission: () => Promise<NotificationPermission | 'unsupported'>;
   onOpenEditBaby: (baby: BabyProfile) => void;
   onOpenAddBaby: () => void;
   onOpenAddMember: () => void;
@@ -282,6 +290,10 @@ export const FamilySyncTab: React.FC<FamilySyncTabProps> = ({
   isDark,
   dayThemeId,
   nightThemeId,
+  collabNotifySettings,
+  notifPermission,
+  onUpdateCollabNotifySettings,
+  onRequestNotifPermission,
   onOpenEditBaby,
   onOpenAddBaby,
   onOpenAddMember,
@@ -735,6 +747,177 @@ export const FamilySyncTab: React.FC<FamilySyncTabProps> = ({
           </form>
         </section>
       )}
+
+      {/* Section 3.5: Per-Device Collaboration Notification Settings */}
+      <section className="rounded-2xl bg-theme-card border border-theme-border p-4 space-y-3.5">
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <div className="flex items-center gap-1.5 text-sm font-bold text-theme-text">
+              <Bell className="w-4 h-4 text-theme-accent shrink-0" />
+              <span>協作通知設定</span>
+            </div>
+            <p className="text-[11px] text-theme-muted mt-1 leading-relaxed">
+              儲存於本機，各支手機可獨立設定；系統自動過濾，僅通知「非本機身分（{caregiver}）」的新增項目。
+            </p>
+          </div>
+        </div>
+
+        {/* Toggle 1: Enable Collab Notifications */}
+        <div className="rounded-xl bg-theme-bg border border-theme-border p-3 flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-xs font-bold text-theme-text">啟用協作即時通知</div>
+            <div className="text-[11px] text-theme-muted mt-0.5 leading-snug">
+              另一半或照顧者新增紀錄時，頂部彈出提醒橫幅
+            </div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={collabNotifySettings.enabled}
+            onClick={() =>
+              onUpdateCollabNotifySettings({ enabled: !collabNotifySettings.enabled })
+            }
+            className={`relative w-12 h-7 rounded-full transition-colors shrink-0 ${
+              collabNotifySettings.enabled
+                ? 'bg-theme-accent'
+                : 'bg-[#CBD5CE] dark:bg-[#424C46]'
+            }`}
+          >
+            <span
+              className={`absolute top-0.5 left-0.5 w-6 h-6 rounded-full bg-white shadow-xs transition-transform ${
+                collabNotifySettings.enabled ? 'translate-x-5' : 'translate-x-0'
+              }`}
+            />
+          </button>
+        </div>
+
+        {/* Option 2: Trigger Condition (when enabled) */}
+        {collabNotifySettings.enabled && (
+          <div className="space-y-2">
+            <div className="text-[11px] font-semibold text-theme-muted px-0.5">
+              通知觸發條件
+            </div>
+            <div className="grid grid-cols-1 gap-2">
+              {(
+                [
+                  {
+                    key: 'all_logs',
+                    title: '任何新紀錄都通知',
+                    desc: '喝奶、換尿布、睡眠、照片等所有新增皆提醒',
+                    icon: Bell,
+                  },
+                  {
+                    key: 'photo_only',
+                    title: '僅上傳照片時通知',
+                    desc: '只在對方上傳隨手拍或附帶生活照時提醒，減少干擾',
+                    icon: Camera,
+                  },
+                ] as const
+              ).map((opt) => {
+                const selected = collabNotifySettings.trigger === opt.key;
+                const Icon = opt.icon;
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => onUpdateCollabNotifySettings({ trigger: opt.key })}
+                    className={`w-full text-left p-3 rounded-xl border transition-colors flex items-center gap-2.5 ${
+                      selected
+                        ? 'bg-theme-accent/10 border-theme-accent'
+                        : 'bg-theme-bg border-theme-border'
+                    }`}
+                  >
+                    <div
+                      className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                        selected
+                          ? 'bg-theme-accent text-white'
+                          : 'bg-theme-card text-theme-muted border border-theme-border'
+                      }`}
+                    >
+                      <Icon className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-bold text-theme-text">{opt.title}</div>
+                      <div className="text-[11px] text-theme-muted mt-0.5 leading-snug">
+                        {opt.desc}
+                      </div>
+                    </div>
+                    <div
+                      className={`w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 ${
+                        selected ? 'border-theme-accent' : 'border-theme-border'
+                      }`}
+                    >
+                      {selected && <span className="w-2 h-2 rounded-full bg-theme-accent" />}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Browser System Notification Permission Row */}
+            <div className="rounded-xl bg-theme-bg/80 border border-theme-border px-3 py-2.5 flex items-center justify-between gap-2 text-[11px]">
+              <span className="text-theme-muted">
+                {notifPermission === 'granted'
+                  ? '已授權瀏覽器系統推播，同步時將一併發送通知'
+                  : notifPermission === 'denied'
+                    ? '瀏覽器推播權限已封鎖，可至系統設定重新開啟'
+                    : notifPermission === 'unsupported'
+                      ? '此裝置瀏覽器不支援系統推播（仍支援 App 內頂部橫幅）'
+                      : '授權系統推播後，背景切換回來也能收到通知'}
+              </span>
+              {notifPermission === 'default' && (
+                <button
+                  type="button"
+                  onClick={() => void onRequestNotifPermission()}
+                  className="shrink-0 px-2.5 py-1.5 rounded-lg bg-theme-accent text-white font-semibold whitespace-nowrap active:scale-95 transition-transform"
+                >
+                  開啟推播
+                </button>
+              )}
+              {notifPermission === 'granted' && (
+                <span className="shrink-0 inline-flex items-center gap-1 text-theme-accent-strong font-semibold whitespace-nowrap">
+                  <Check className="w-3.5 h-3.5" />
+                  <span>已授權</span>
+                </span>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Toggle 3: LINE Quick-Share Button After Saving */}
+        <div className="rounded-xl bg-theme-bg border border-theme-border p-3 flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-theme-text">
+              <MessageCircle className="w-3.5 h-3.5 text-[#06C755] shrink-0" />
+              <span>完成後顯示「一鍵傳 LINE 通知另一半」</span>
+            </div>
+            <div className="text-[11px] text-theme-muted mt-0.5 leading-snug">
+              上傳照片或新增紀錄完成後，底部提示提供 LINE 快速傳訊鈕
+            </div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={collabNotifySettings.showLineShareAfterSave}
+            onClick={() =>
+              onUpdateCollabNotifySettings({
+                showLineShareAfterSave: !collabNotifySettings.showLineShareAfterSave,
+              })
+            }
+            className={`relative w-12 h-7 rounded-full transition-colors shrink-0 ${
+              collabNotifySettings.showLineShareAfterSave
+                ? 'bg-theme-accent'
+                : 'bg-[#CBD5CE] dark:bg-[#424C46]'
+            }`}
+          >
+            <span
+              className={`absolute top-0.5 left-0.5 w-6 h-6 rounded-full bg-white shadow-xs transition-transform ${
+                collabNotifySettings.showLineShareAfterSave ? 'translate-x-5' : 'translate-x-0'
+              }`}
+            />
+          </button>
+        </div>
+      </section>
 
       {/* Section 4: Default-Collapsed Accordion for 5 Day + 5 Night Theme Palette & Eye-Care Auto Switch */}
       <section className="rounded-2xl bg-theme-card border border-theme-border overflow-hidden">

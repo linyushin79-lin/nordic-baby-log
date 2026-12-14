@@ -98,6 +98,39 @@ export default function App() {
 
   const [toast, setToast] = useState<ToastState | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const mainContentRef = useRef<HTMLElement | null>(null);
+
+  const scrollPageToTop = useCallback(() => {
+    try {
+      window.scrollTo({ top: 0, left: 0, behavior: 'instant' as ScrollBehavior });
+    } catch {
+      window.scrollTo(0, 0);
+    }
+    if (document.documentElement) {
+      document.documentElement.scrollTop = 0;
+    }
+    if (document.body) {
+      document.body.scrollTop = 0;
+    }
+    if (mainContentRef.current) {
+      mainContentRef.current.scrollTop = 0;
+      const innerScrollables = mainContentRef.current.querySelectorAll<HTMLElement>(
+        '[class*="overflow-y-auto"]'
+      );
+      innerScrollables.forEach((el) => {
+        el.scrollTop = 0;
+      });
+    }
+  }, []);
+
+  // Reset scroll to top on every tab switch (including iPhone Safari & standalone PWA mode)
+  useEffect(() => {
+    scrollPageToTop();
+    const rafId = window.requestAnimationFrame(() => {
+      scrollPageToTop();
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [activeTab, scrollPageToTop]);
 
   // Auto-dismiss incoming collaboration banner after 10 seconds
   useEffect(() => {
@@ -432,7 +465,7 @@ export default function App() {
         )}
 
         {/* Main Scrollable Content Area */}
-        <main className="flex-1 pb-24">
+        <main ref={mainContentRef} className="flex-1 pb-24">
           {activeTab === 'daily' && (
             <DailyLogTab
               profile={store.activeBaby}
@@ -656,7 +689,16 @@ export default function App() {
           </footer>
         </main>
 
-        <BottomNav activeTab={activeTab} onChange={setActiveTab} />
+        <BottomNav
+          activeTab={activeTab}
+          onChange={(nextTab) => {
+            if (nextTab === activeTab) {
+              scrollPageToTop();
+            } else {
+              setActiveTab(nextTab);
+            }
+          }}
+        />
 
         {/* Quick Entry / Edit Bottom Sheet */}
         <QuickEntrySheet

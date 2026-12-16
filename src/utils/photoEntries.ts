@@ -33,6 +33,7 @@ export interface PhotoEntry {
   src: string;
   timestamp: string;
   dateKey: string;
+  yearMonth: string; // e.g. '2026-12'
   monthKey: string; // e.g. '2026年12月'
   shortDate: string; // e.g. '12/14'
   timeHM: string; // e.g. '14:25'
@@ -416,6 +417,7 @@ export function extractPhotoEntries(logs: DailyLogItem[]): PhotoEntry[] {
     const d = new Date(log.timestamp);
     if (Number.isNaN(d.getTime())) continue;
     const dateKey = toLocalDateKey(d);
+    const yearMonth = dateKey.slice(0, 7);
     const monthKey = `${d.getFullYear()}年${d.getMonth() + 1}月`;
     const isQuickPhoto = log.type === 'photo';
     const summary = buildLogSummary(log);
@@ -431,6 +433,7 @@ export function extractPhotoEntries(logs: DailyLogItem[]): PhotoEntry[] {
       src,
       timestamp: log.timestamp,
       dateKey,
+      yearMonth,
       monthKey,
       shortDate: formatDateShort(log.timestamp),
       timeHM: formatTimeHM(log.timestamp),

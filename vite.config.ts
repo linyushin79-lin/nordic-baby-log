@@ -102,7 +102,7 @@ export default defineConfig(() => {
           short_name: '寶寶日誌',
           description: '北歐森林鼠尾草風格的繁體中文寶寶成長日誌，支援深夜護眼、作息分析與 Google 試算表多人同步。',
           theme_color: '#6B9080',
-          background_color: '#F6F8F5',
+          background_color: '#FAF8F5',
           display: 'standalone',
           start_url: '/',
           scope: '/',

@@ -1,7 +1,8 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   Camera,
+  ChevronDown,
   Images,
   LayoutGrid,
   PencilLine,
@@ -11,7 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { BabyProfile, DailyLogItem } from '../types/baby';
-import { calculateDaysOldAtDate } from '../utils/formatters';
+import { calculateDaysOldAtDate, toLocalDateKey } from '../utils/formatters';
 import { handleDriveImageError } from '../utils/imageCompress';
 import {
   extractPhotoEntries,
@@ -52,6 +53,8 @@ const caregiverBadgeClass = (name: string): string => {
   return 'bg-theme-accent/15 text-theme-accent-strong';
 };
 
+const ALBUM_PAGE_SIZE = 10;
+
 export const BabyAlbumTab: React.FC<BabyAlbumTabProps> = ({
   profile,
   logs,
@@ -62,7 +65,10 @@ export const BabyAlbumTab: React.FC<BabyAlbumTabProps> = ({
 }) => {
   const [viewMode, setViewMode] = useState<AlbumViewMode>('story');
   const [activeFilter, setActiveFilter] = useState<AlbumFilterKey>('all');
+  const [startMonth, setStartMonth] = useState<string>('');
+  const [endMonth, setEndMonth] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState('');
+  const [visibleCount, setVisibleCount] = useState<number>(ALBUM_PAGE_SIZE);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
 
   // Inline Polaroid card caption editing state (isolated from background poll updates)
@@ -70,6 +76,7 @@ export const BabyAlbumTab: React.FC<BabyAlbumTabProps> = ({
   const [inlineDraft, setInlineDraft] = useState('');
   const [lightboxEditing, setLightboxEditing] = useState(false);
   const inlineTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
 
   // Pause 20s background polling whenever either inline card editor or Lightbox editor is open
   useEffect(() => {
@@ -80,10 +87,69 @@ export const BabyAlbumTab: React.FC<BabyAlbumTabProps> = ({
     };
   }, [inlineEditingId, lightboxEditing, onEditingChange]);
 
+  // Reset month range & pagination cleanly when switching active baby
+  useEffect(() => {
+    setStartMonth('');
+    setEndMonth('');
+    setVisibleCount(ALBUM_PAGE_SIZE);
+    setLightboxIndex(null);
+  }, [profile.id]);
+
+  // Reset progressive render count whenever month range, category filter, or search changes
+  useEffect(() => {
+    setVisibleCount(ALBUM_PAGE_SIZE);
+  }, [startMonth, endMonth, activeFilter, searchQuery]);
+
   const allPhotos = useMemo(() => extractPhotoEntries(logs), [logs]);
+
+  // Build continuous YYYY-MM options spanning birth month / earliest photo through current month / latest photo
+  const availableMonthOptions = useMemo(() => {
+    const ymSet = new Set<string>();
+    for (const p of allPhotos) {
+      ymSet.add(p.yearMonth);
+    }
+    ymSet.add(toLocalDateKey(new Date()).slice(0, 7));
+
+    if (profile.birthDate && /^\d{4}-\d{2}/.test(profile.birthDate)) {
+      ymSet.add(profile.birthDate.slice(0, 7));
+    }
+
+    const sortedBounds = Array.from(ymSet).sort();
+    const minYm = sortedBounds[0];
+    const maxYm = sortedBounds[sortedBounds.length - 1];
+    if (!minYm || !maxYm) return sortedBounds;
+
+    const [startY, startM] = minYm.split('-').map(Number);
+    const [endY, endM] = maxYm.split('-').map(Number);
+    if (!Number.isFinite(startY) || !Number.isFinite(endY)) return sortedBounds;
+
+    const continuous: string[] = [];
+    let y = startY;
+    let m = startM;
+    let guard = 0;
+    while ((y < endY || (y === endY && m <= endM)) && guard < 120) {
+      continuous.push(`${y}-${String(m).padStart(2, '0')}`);
+      m += 1;
+      if (m > 12) {
+        m = 1;
+        y += 1;
+      }
+      guard += 1;
+    }
+    return continuous.reverse();
+  }, [allPhotos, profile.birthDate]);
 
   const filteredPhotos = useMemo(() => {
     let list = allPhotos;
+
+    // Month range filter: inclusive from startMonth-01 00:00 through endMonth last day 23:59
+    if (startMonth) {
+      list = list.filter((p) => p.yearMonth >= startMonth);
+    }
+    if (endMonth) {
+      list = list.filter((p) => p.yearMonth <= endMonth);
+    }
+
     if (activeFilter === 'photo_only') {
       list = list.filter((p) => p.isQuickPhoto);
     } else if (activeFilter === 'daily_log') {
@@ -105,24 +171,64 @@ export const BabyAlbumTab: React.FC<BabyAlbumTabProps> = ({
         p.categoryLabel,
         p.caregiver,
         p.monthKey,
+        p.yearMonth,
         p.shortDate,
       ]
         .join(' ')
         .toLowerCase();
       return haystack.includes(q);
     });
-  }, [allPhotos, activeFilter, searchQuery]);
+  }, [allPhotos, startMonth, endMonth, activeFilter, searchQuery]);
 
-  // Group newest-to-oldest photos by month with developmental stage subtitle & flat index for Lightbox
+  // Progressive rendering slice (initial 10 photos, +10 per batch)
+  const visiblePhotos = useMemo(
+    () => filteredPhotos.slice(0, visibleCount),
+    [filteredPhotos, visibleCount]
+  );
+  const hasMorePhotos = visiblePhotos.length < filteredPhotos.length;
+
+  const handleLoadMorePhotos = useCallback(() => {
+    setVisibleCount((prev) => Math.min(filteredPhotos.length, prev + ALBUM_PAGE_SIZE));
+  }, [filteredPhotos.length]);
+
+  // Auto-load next 10 photos when scrolling near bottom via IntersectionObserver
+  useEffect(() => {
+    if (!hasMorePhotos) return;
+    const sentinel = loadMoreSentinelRef.current;
+    if (!sentinel || typeof IntersectionObserver === 'undefined') return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          handleLoadMorePhotos();
+        }
+      },
+      { rootMargin: '260px 0px' }
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [hasMorePhotos, handleLoadMorePhotos, viewMode]);
+
+  // Count total matching photos per month so headers remain accurate even while progressively loading
+  const monthTotalCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const entry of filteredPhotos) {
+      counts.set(entry.monthKey, (counts.get(entry.monthKey) || 0) + 1);
+    }
+    return counts;
+  }, [filteredPhotos]);
+
+  // Group currently visible photos by month with developmental stage subtitle & flat index for Lightbox
   const monthGroups = useMemo(() => {
     const groups: Array<{
       monthKey: string;
       stageSubtitle: string;
+      totalInMonth: number;
       items: Array<{ entry: PhotoEntry; flatIndex: number }>;
     }> = [];
     const groupMap = new Map<string, Array<{ entry: PhotoEntry; flatIndex: number }>>();
 
-    filteredPhotos.forEach((entry, flatIndex) => {
+    visiblePhotos.forEach((entry, flatIndex) => {
       let bucket = groupMap.get(entry.monthKey);
       if (!bucket) {
         bucket = [];
@@ -130,6 +236,7 @@ export const BabyAlbumTab: React.FC<BabyAlbumTabProps> = ({
         groups.push({
           monthKey: entry.monthKey,
           stageSubtitle: getBabyStageSubtitleForDate(profile.birthDate, entry.dateKey),
+          totalInMonth: monthTotalCounts.get(entry.monthKey) || 0,
           items: bucket,
         });
       }
@@ -137,7 +244,32 @@ export const BabyAlbumTab: React.FC<BabyAlbumTabProps> = ({
     });
 
     return groups;
-  }, [filteredPhotos, profile.birthDate]);
+  }, [visiblePhotos, monthTotalCounts, profile.birthDate]);
+
+  const handleStartMonthChange = (nextStart: string) => {
+    setStartMonth(nextStart);
+    if (nextStart && endMonth && nextStart > endMonth) {
+      setEndMonth(nextStart);
+    }
+    setVisibleCount(ALBUM_PAGE_SIZE);
+    setLightboxIndex(null);
+  };
+
+  const handleEndMonthChange = (nextEnd: string) => {
+    setEndMonth(nextEnd);
+    if (nextEnd && startMonth && nextEnd < startMonth) {
+      setStartMonth(nextEnd);
+    }
+    setVisibleCount(ALBUM_PAGE_SIZE);
+    setLightboxIndex(null);
+  };
+
+  const handleResetMonthRange = () => {
+    setStartMonth('');
+    setEndMonth('');
+    setVisibleCount(ALBUM_PAGE_SIZE);
+    setLightboxIndex(null);
+  };
 
   const openInlineEditor = (entry: PhotoEntry) => {
     if (isViewer) return;
@@ -173,7 +305,9 @@ export const BabyAlbumTab: React.FC<BabyAlbumTabProps> = ({
     window.setTimeout(() => inlineTextareaRef.current?.focus(), 0);
   };
 
-  const hasActiveCriteria = activeFilter !== 'all' || searchQuery.trim().length > 0;
+  const hasMonthRange = Boolean(startMonth || endMonth);
+  const hasActiveCriteria =
+    hasMonthRange || activeFilter !== 'all' || searchQuery.trim().length > 0;
 
   return (
     <div className="px-4 py-4 space-y-4">
@@ -241,6 +375,83 @@ export const BabyAlbumTab: React.FC<BabyAlbumTabProps> = ({
           </button>
         </div>
 
+        {/* Nordic Month Range Filter Bar: [ 全部 ] | 從 [ YYYY-MM ▾ ] 至 [ YYYY-MM ▾ ] (✕ 清除) */}
+        <div className="rounded-xl bg-theme-bg border border-theme-border p-2 space-y-2">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <button
+              type="button"
+              onClick={handleResetMonthRange}
+              className={`min-h-[34px] px-3 rounded-full text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 ${
+                !hasMonthRange
+                  ? 'bg-theme-accent text-white border-transparent shadow-2xs'
+                  : 'bg-theme-card text-theme-muted border-theme-border hover:text-theme-text'
+              }`}
+            >
+              全部
+            </button>
+
+            <span className="h-4 w-px bg-theme-border shrink-0" aria-hidden="true" />
+
+            <div className="flex items-center gap-1.5 flex-1 min-w-0">
+              <span className="text-[11px] font-medium text-theme-muted shrink-0">從</span>
+              <div className="relative flex-1 min-w-[92px]">
+                <select
+                  value={startMonth}
+                  onChange={(e) => handleStartMonthChange(e.target.value)}
+                  aria-label="起始月份"
+                  className={`w-full min-h-[34px] pl-2.5 pr-7 rounded-xl border text-xs font-num font-semibold appearance-none focus:outline-none focus:border-theme-accent transition-colors ${
+                    startMonth
+                      ? 'bg-theme-card border-theme-accent/60 text-theme-text'
+                      : 'bg-theme-card border-theme-border text-theme-muted'
+                  }`}
+                >
+                  <option value="">起始月份</option>
+                  {availableMonthOptions.map((ym) => (
+                    <option key={ym} value={ym}>
+                      {ym}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown className="w-3.5 h-3.5 text-theme-muted pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
+              </div>
+
+              <span className="text-[11px] font-medium text-theme-muted shrink-0">至</span>
+              <div className="relative flex-1 min-w-[92px]">
+                <select
+                  value={endMonth}
+                  onChange={(e) => handleEndMonthChange(e.target.value)}
+                  aria-label="結束月份"
+                  className={`w-full min-h-[34px] pl-2.5 pr-7 rounded-xl border text-xs font-num font-semibold appearance-none focus:outline-none focus:border-theme-accent transition-colors ${
+                    endMonth
+                      ? 'bg-theme-card border-theme-accent/60 text-theme-text'
+                      : 'bg-theme-card border-theme-border text-theme-muted'
+                  }`}
+                >
+                  <option value="">結束月份</option>
+                  {availableMonthOptions.map((ym) => (
+                    <option key={ym} value={ym}>
+                      {ym}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown className="w-3.5 h-3.5 text-theme-muted pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
+              </div>
+            </div>
+
+            {hasMonthRange && (
+              <button
+                type="button"
+                onClick={handleResetMonthRange}
+                aria-label="清除月份篩選"
+                className="min-h-[32px] px-2.5 rounded-full bg-theme-card border border-theme-border text-[11px] font-semibold text-theme-muted hover:text-theme-text inline-flex items-center gap-1 whitespace-nowrap shrink-0 active:scale-95 transition-transform"
+              >
+                <X className="w-3 h-3" />
+                <span>清除</span>
+              </button>
+            )}
+          </div>
+        </div>
+
         {/* Real-time Caption / Theme / Summary Search Input */}
         <div className="relative">
           <Search className="w-4 h-4 text-theme-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -306,18 +517,22 @@ export const BabyAlbumTab: React.FC<BabyAlbumTabProps> = ({
             <h3 className="text-sm font-bold text-theme-text">
               {allPhotos.length === 0
                 ? `還沒有 ${profile.name} 的成長照片`
-                : searchQuery.trim()
-                  ? `找不到包含「${searchQuery.trim()}」的照片`
-                  : '此分類目前尚無照片'}
+                : hasMonthRange
+                  ? `這個月份區間還沒有${profile.name}的照片喔 📸`
+                  : searchQuery.trim()
+                    ? `找不到包含「${searchQuery.trim()}」的照片`
+                    : '此分類目前尚無照片'}
             </h3>
             <p className="text-xs text-theme-muted leading-relaxed">
               {allPhotos.length === 0
                 ? isViewer
                   ? '爸媽上傳新照片後，這裡就會自動呈現最新成長相簿。'
                   : '拍下第一個微笑、熟睡模樣或日常照顧瞬間，照片將自動壓縮並同步至雲端相簿。'
-                : isViewer
-                  ? '可以清除搜尋關鍵字或切換其他分類瀏覽照片。'
-                  : '可以清除搜尋關鍵字、切換其他分類，或立刻拍下新的成長瞬間。'}
+                : hasMonthRange
+                  ? '可以調整起訖月份，或點下方按鈕回到全部照片瀏覽。'
+                  : isViewer
+                    ? '可以清除搜尋關鍵字或切換其他分類瀏覽照片。'
+                    : '可以清除搜尋關鍵字、切換其他分類，或立刻拍下新的成長瞬間。'}
             </p>
           </div>
           <div className="pt-1 flex items-center justify-center gap-2 flex-wrap">
@@ -325,12 +540,15 @@ export const BabyAlbumTab: React.FC<BabyAlbumTabProps> = ({
               <button
                 type="button"
                 onClick={() => {
+                  setStartMonth('');
+                  setEndMonth('');
                   setActiveFilter('all');
                   setSearchQuery('');
+                  setVisibleCount(ALBUM_PAGE_SIZE);
                 }}
                 className="min-h-[42px] px-4 rounded-xl bg-theme-bg border border-theme-border text-xs font-semibold text-theme-text active:scale-95 transition-transform"
               >
-                查看全部照片
+                顯示全部照片
               </button>
             )}
             {!isViewer && (
@@ -360,7 +578,9 @@ export const BabyAlbumTab: React.FC<BabyAlbumTabProps> = ({
                   </h3>
                 </div>
                 <span className="text-[11px] font-num text-theme-muted shrink-0">
-                  {group.items.length} 張
+                  {group.items.length < group.totalInMonth
+                    ? `${group.items.length} / ${group.totalInMonth} 張`
+                    : `${group.items.length} 張`}
                 </span>
               </div>
 
@@ -403,6 +623,7 @@ export const BabyAlbumTab: React.FC<BabyAlbumTabProps> = ({
                             src={entry.src}
                             alt={entry.captionOrTitle}
                             loading="lazy"
+                            decoding="async"
                             referrerPolicy="no-referrer"
                             onError={handleDriveImageError}
                             className="w-full h-full object-cover"
@@ -539,7 +760,9 @@ export const BabyAlbumTab: React.FC<BabyAlbumTabProps> = ({
                   <span className="text-theme-accent-strong">{group.stageSubtitle}</span>
                 </h3>
                 <span className="text-[11px] font-num text-theme-muted shrink-0">
-                  {group.items.length} 張
+                  {group.items.length < group.totalInMonth
+                    ? `${group.items.length} / ${group.totalInMonth} 張`
+                    : `${group.items.length} 張`}
                 </span>
               </div>
 
@@ -556,6 +779,7 @@ export const BabyAlbumTab: React.FC<BabyAlbumTabProps> = ({
                       src={entry.src}
                       alt={entry.captionOrTitle}
                       loading="lazy"
+                      decoding="async"
                       referrerPolicy="no-referrer"
                       onError={handleDriveImageError}
                       className="w-full h-full object-cover"
@@ -572,6 +796,24 @@ export const BabyAlbumTab: React.FC<BabyAlbumTabProps> = ({
               </div>
             </section>
           ))}
+        </div>
+      )}
+
+      {/* Progressive Infinite-Scroll Sentinel & Status Footer (10 photos per batch) */}
+      {filteredPhotos.length > 0 && (
+        <div ref={loadMoreSentinelRef} className="pt-1 pb-2 flex flex-col items-center gap-2 text-center">
+          <div className="text-[11.5px] font-num text-theme-muted">
+            已顯示 {visiblePhotos.length} / 共 {filteredPhotos.length} 張照片
+          </div>
+          {hasMorePhotos && (
+            <button
+              type="button"
+              onClick={handleLoadMorePhotos}
+              className="min-h-[40px] px-4 rounded-full bg-theme-card border border-theme-border hover:border-theme-accent/60 text-xs font-semibold text-theme-accent-strong shadow-2xs active:scale-95 transition-transform"
+            >
+              載入更多照片（還有 {filteredPhotos.length - visiblePhotos.length} 張）
+            </button>
+          )}
         </div>
       )}
 

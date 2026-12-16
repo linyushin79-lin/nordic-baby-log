@@ -112,6 +112,51 @@ function stripDemoRecordsFromSnapshot(snapshot: SyncPayload): SyncPayload {
   };
 }
 
+/**
+ * Slims a SyncPayload before writing to localStorage so cold startup stays fast:
+ * 1. Whenever a log already has a cloud photoDriveUrl, strip its heavy Base64 photoDataUrl.
+ * 2. Avoid duplicating avatarDataUrl across both profile and babies[0] (normalizePayload restores it).
+ */
+function slimPayloadForLocalCache(payload: SyncPayload): SyncPayload {
+  let logsChanged = false;
+  const slimLogs: DailyLogItem[] = Array.isArray(payload.logs)
+    ? payload.logs.map((item) => {
+        if (!item.photoDriveUrl) return item;
+        const directUrl = resolveImageUrl(item.photoDriveUrl) || item.photoDriveUrl;
+        if (!item.photoDataUrl && directUrl === item.photoDriveUrl) {
+          return item;
+        }
+        logsChanged = true;
+        const copy: DailyLogItem = { ...item, photoDriveUrl: directUrl };
+        if (copy.photoDataUrl !== undefined) {
+          delete copy.photoDataUrl;
+        }
+        return copy;
+      })
+    : [];
+
+  const firstBaby = Array.isArray(payload.babies) ? payload.babies[0] : undefined;
+  const canDedupeProfileAvatar = Boolean(
+    firstBaby &&
+      payload.profile &&
+      firstBaby.id === payload.profile.id &&
+      firstBaby.avatarDataUrl &&
+      payload.profile.avatarDataUrl
+  );
+
+  if (!logsChanged && !canDedupeProfileAvatar) {
+    return payload;
+  }
+
+  return {
+    ...payload,
+    profile: canDedupeProfileAvatar
+      ? { ...payload.profile, avatarDataUrl: undefined }
+      : payload.profile,
+    logs: logsChanged ? slimLogs : payload.logs,
+  };
+}
+
 function safeReadJson<T>(key: string, fallback: T): T {
   try {
     const raw = localStorage.getItem(key);
@@ -441,11 +486,15 @@ function normalizePayload(raw: SyncPayload): SyncPayload {
   const normalizedLogs: DailyLogItem[] = Array.isArray(raw.logs)
     ? raw.logs.map((item) => {
         if (!item.photoDriveUrl) return item;
-        const directUrl = resolveImageUrl(item.photoDriveUrl);
-        if (directUrl && directUrl !== item.photoDriveUrl) {
-          return { ...item, photoDriveUrl: directUrl };
+        const directUrl = resolveImageUrl(item.photoDriveUrl) || item.photoDriveUrl;
+        if (directUrl === item.photoDriveUrl && !item.photoDataUrl) {
+          return item;
         }
-        return item;
+        const cleaned: DailyLogItem = { ...item, photoDriveUrl: directUrl };
+        if (cleaned.photoDataUrl !== undefined) {
+          delete cleaned.photoDataUrl;
+        }
+        return cleaned;
       })
     : [];
 
@@ -916,7 +965,8 @@ export function useBabyStore(options?: {
 
   const persistData = useCallback((next: SyncPayload) => {
     try {
-      localStorage.setItem(STORAGE_KEYS.DATA, JSON.stringify(next));
+      const slimmed = slimPayloadForLocalCache(next);
+      localStorage.setItem(STORAGE_KEYS.DATA, JSON.stringify(slimmed));
     } catch {
       // ignore
     }
@@ -1293,18 +1343,34 @@ export function useBabyStore(options?: {
     [persistData, persistQueue, pushSnapshotToCloud]
   );
 
+  // Local-First startup: paint cached UI first, slim legacy bloated localStorage in idle time,
+  // and kick off background cloud sync right after first frame without ever blocking render
   useEffect(() => {
+    const slimTimerId = window.setTimeout(() => {
+      persistData(dataRef.current);
+    }, 150);
+
+    let rafId: number | null = null;
     if (isValidGasUrl(gasUrl) && navigator.onLine) {
-      // Never push demo data on startup; only flush offline queue if current data is real production data
-      if (offlineQueue.length > 0 && !isDemoPayload(dataRef.current)) {
-        void pushSnapshotToCloud(dataRef.current);
-      } else {
-        if (offlineQueue.length > 0 && isDemoPayload(dataRef.current)) {
-          persistQueue([]);
+      rafId = window.requestAnimationFrame(() => {
+        // Never push demo data on startup; only flush offline queue if current data is real production data
+        if (offlineQueue.length > 0 && !isDemoPayload(dataRef.current)) {
+          void pushSnapshotToCloud(dataRef.current);
+        } else {
+          if (offlineQueue.length > 0 && isDemoPayload(dataRef.current)) {
+            persistQueue([]);
+          }
+          void pullFromCloud();
         }
-        void pullFromCloud();
-      }
+      });
     }
+
+    return () => {
+      window.clearTimeout(slimTimerId);
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+      }
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

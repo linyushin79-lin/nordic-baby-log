@@ -7,6 +7,7 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  ClipboardList,
   Clock,
   Code2,
   Copy,
@@ -110,11 +111,13 @@ interface FamilySyncTabProps {
   onArchiveAndClearDemo: () => Promise<{ ok: boolean; message: string }>;
   appVersion: string;
   remoteVersion: string | null;
+  remoteTitle: string | null;
   hasAppUpdate: boolean;
   isCheckingUpdate: boolean;
   isUpdatingApp: boolean;
   onCheckAppUpdate: () => Promise<void>;
   onApplyAppUpdate: () => void;
+  onOpenWhatsNew: () => void;
 }
 
 const DEFAULT_CAREGIVERS = ['媽媽', '爸爸', '保母', '家人'];
@@ -337,11 +340,13 @@ export const FamilySyncTab: React.FC<FamilySyncTabProps> = ({
   onArchiveAndClearDemo,
   appVersion,
   remoteVersion,
+  remoteTitle,
   hasAppUpdate,
   isCheckingUpdate,
   isUpdatingApp,
   onCheckAppUpdate,
   onApplyAppUpdate,
+  onOpenWhatsNew,
 }) => {
   const [syncPanelTab, setSyncPanelTab] = useState<'setup' | 'connect'>(() =>
     isCloudMode ? 'connect' : 'setup'
@@ -1562,33 +1567,46 @@ export const FamilySyncTab: React.FC<FamilySyncTabProps> = ({
         </section>
       )}
 
-      {/* Section 10: App Version & Manual Update Check */}
-      <section className="rounded-2xl bg-theme-card border border-theme-border px-4 py-3.5">
-        <div className="flex items-center justify-between gap-3">
+      {/* Section 10: App Version, Release Notes Replay & Manual Update Check */}
+      <section className="rounded-2xl bg-theme-card border border-theme-border px-4 py-3.5 space-y-3">
+        <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <span className="text-xs font-bold text-theme-text font-num">
-                版本：{appVersion}
+                版本：v{appVersion}
               </span>
               {hasAppUpdate && (
                 <span className="px-2 py-0.5 rounded-full bg-theme-accent/15 text-theme-accent-strong text-[10px] font-bold">
-                  有新版本{remoteVersion ? ` (${remoteVersion})` : ''}
+                  有新版本{remoteVersion ? ` (v${remoteVersion})` : ''}
                 </span>
               )}
             </div>
             <p className="text-[11px] text-theme-muted mt-0.5 leading-relaxed">
-              {hasAppUpdate
-                ? '更新後不影響現有資料、試算表網址與金鑰設定'
-                : '自動偵測新版本 · 更新不會清除任何本機資料'}
+              {hasAppUpdate && remoteTitle
+                ? `${remoteTitle} · 更新後完整保留試算表與寶寶資料`
+                : hasAppUpdate
+                  ? '更新後不影響現有資料、試算表網址與金鑰設定'
+                  : '自動偵測新版本 · 更新不會清除任何本機資料'}
             </p>
           </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onOpenWhatsNew}
+            className="flex-1 min-h-[38px] px-3 rounded-xl bg-theme-bg border border-theme-border text-theme-text hover:bg-theme-hover text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap active:scale-95 transition-all"
+          >
+            <ClipboardList className="w-3.5 h-3.5 text-theme-accent shrink-0" />
+            <span>查看本次更新內容</span>
+          </button>
 
           {hasAppUpdate ? (
             <button
               type="button"
               disabled={isUpdatingApp}
               onClick={onApplyAppUpdate}
-              className="min-h-[38px] px-3 rounded-xl bg-theme-accent text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 active:scale-95 transition-transform disabled:opacity-70"
+              className="min-h-[38px] px-3.5 rounded-xl bg-theme-accent text-white text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 active:scale-95 transition-transform disabled:opacity-70"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isUpdatingApp ? 'animate-spin' : ''}`} />
               <span>{isUpdatingApp ? '更新中...' : '立即更新'}</span>
@@ -1598,7 +1616,7 @@ export const FamilySyncTab: React.FC<FamilySyncTabProps> = ({
               type="button"
               disabled={isCheckingUpdate}
               onClick={() => void onCheckAppUpdate()}
-              className="min-h-[38px] px-3 rounded-xl bg-theme-bg border border-theme-border text-theme-text hover:bg-theme-hover text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 active:scale-95 transition-all disabled:opacity-60"
+              className="min-h-[38px] px-3.5 rounded-xl bg-theme-bg border border-theme-border text-theme-text hover:bg-theme-hover text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 active:scale-95 transition-all disabled:opacity-60"
             >
               <RefreshCw className={`w-3.5 h-3.5 text-theme-accent ${isCheckingUpdate ? 'animate-spin' : ''}`} />
               <span>{isCheckingUpdate ? '檢查中...' : '檢查更新'}</span>

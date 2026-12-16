@@ -5,18 +5,54 @@ import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
+interface RawVersionConfig {
+  version?: string;
+  releaseDate?: string;
+  title?: string;
+  highlights?: string[];
+}
+
 function createBuildVersionMeta() {
   const now = new Date();
-  // Format version date in Taiwan time (Asia/Taipei, UTC+8): e.g. 2026.12.16
+  // Format fallback date in Taiwan time (Asia/Taipei, UTC+8): e.g. 2026.12.16
   const taipeiMs = now.getTime() + 8 * 60 * 60 * 1000;
   const taipei = new Date(taipeiMs);
   const y = taipei.getUTCFullYear();
   const m = String(taipei.getUTCMonth() + 1).padStart(2, '0');
   const d = String(taipei.getUTCDate()).padStart(2, '0');
-  const version = `${y}.${m}.${d}`;
+  const fallbackVersion = `${y}.${m}.${d}`;
+  const fallbackReleaseDate = `${y}/${m}/${d}`;
+
+  let raw: RawVersionConfig = {};
+  const publicVersionPath = path.resolve(__dirname, 'public/version.json');
+  if (fs.existsSync(publicVersionPath)) {
+    try {
+      raw = JSON.parse(fs.readFileSync(publicVersionPath, 'utf-8')) as RawVersionConfig;
+    } catch {
+      raw = {};
+    }
+  }
+
+  const version =
+    typeof raw.version === 'string' && raw.version.trim()
+      ? raw.version.trim()
+      : fallbackVersion;
+  const releaseDate =
+    typeof raw.releaseDate === 'string' && raw.releaseDate.trim()
+      ? raw.releaseDate.trim()
+      : fallbackReleaseDate;
+  const title =
+    typeof raw.title === 'string' && raw.title.trim()
+      ? raw.title.trim()
+      : '寶寶成長日誌新版上線';
+  const highlights = Array.isArray(raw.highlights)
+    ? raw.highlights.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+    : [];
+
   const buildTime = now.toISOString();
   const buildId = `${version}-${now.getTime()}`;
-  return { version, buildId, buildTime };
+
+  return { version, releaseDate, title, highlights, buildId, buildTime };
 }
 
 export default defineConfig(() => {
@@ -28,18 +64,13 @@ export default defineConfig(() => {
       __APP_VERSION__: JSON.stringify(versionMeta.version),
       __APP_BUILD_TIME__: JSON.stringify(versionMeta.buildTime),
       __APP_BUILD_ID__: JSON.stringify(versionMeta.buildId),
+      __APP_RELEASE__: JSON.stringify(versionMeta),
     },
     plugins: [
       react(),
       tailwindcss(),
       {
         name: 'emit-app-version',
-        buildStart(): void {
-          const publicDir = path.resolve(__dirname, 'public');
-          if (fs.existsSync(publicDir)) {
-            fs.writeFileSync(path.join(publicDir, 'version.json'), versionJsonPayload, 'utf-8');
-          }
-        },
         configureServer(server): void {
           server.middlewares.use((req, res, next) => {
             const urlPath = (req.url || '').split('?')[0];

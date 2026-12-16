@@ -4,6 +4,7 @@ import { RefreshCw, Sparkles } from 'lucide-react';
 interface UpdatePromptBannerProps {
   visible: boolean;
   remoteVersion: string | null;
+  remoteTitle: string | null;
   isUpdating: boolean;
   onUpdateNow: () => void;
   onDismiss: () => void;
@@ -12,35 +13,34 @@ interface UpdatePromptBannerProps {
 export const UpdatePromptBanner: React.FC<UpdatePromptBannerProps> = ({
   visible,
   remoteVersion,
+  remoteTitle,
   isUpdating,
   onUpdateNow,
   onDismiss,
 }) => {
   if (!visible) return null;
 
+  const versionTag = remoteVersion ? `（v${remoteVersion}）` : '';
+  const headline = remoteTitle
+    ? `發現新版本${versionTag}：${remoteTitle}`
+    : `發現新版本${versionTag}上線囉！`;
+
   return (
     <div
       role="status"
       aria-live="polite"
-      className="fixed bottom-[78px] left-1/2 -translate-x-1/2 z-50 w-[calc(100%-24px)] max-w-[424px] rounded-2xl bg-theme-card border-2 border-theme-accent shadow-[0_12px_32px_rgba(47,62,54,0.22)] p-3.5 space-y-2.5"
+      className="fixed bottom-[78px] left-1/2 -translate-x-1/2 z-50 w-[calc(100%-24px)] max-w-[424px] rounded-2xl bg-theme-card border-2 border-theme-accent shadow-[0_12px_32px_rgba(47,62,54,0.24)] p-3.5 space-y-2.5"
     >
       <div className="flex items-start gap-2.5">
-        <div className="w-9 h-9 rounded-xl bg-theme-accent/15 text-theme-accent-strong flex items-center justify-center shrink-0">
+        <div className="w-9 h-9 rounded-xl bg-theme-accent/15 text-theme-accent-strong flex items-center justify-center shrink-0 mt-0.5">
           <Sparkles className="w-4.5 h-4.5" />
         </div>
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <span className="text-xs font-bold text-theme-text leading-snug">
-              寶寶成長日誌有新版本上線囉！
-            </span>
-            {remoteVersion && (
-              <span className="px-1.5 py-0.5 rounded-md bg-theme-soft text-[10px] font-num font-semibold text-theme-accent-strong">
-                v{remoteVersion}
-              </span>
-            )}
+          <div className="text-[13px] font-bold text-theme-text leading-snug break-words">
+            {headline}
           </div>
           <p className="text-[11px] text-theme-muted leading-relaxed mt-0.5">
-            更新後不影響現有資料，試算表網址、連線金鑰與本機紀錄皆完整保留。
+            更新後完整保留現有試算表與寶寶資料
           </p>
         </div>
       </div>

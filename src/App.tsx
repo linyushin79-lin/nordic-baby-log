@@ -16,6 +16,7 @@ import { QuickEntrySheet } from './components/QuickEntrySheet';
 import { ThemePickerModal } from './components/ThemePickerModal';
 import { TopBar } from './components/TopBar';
 import { UpdatePromptBanner } from './components/UpdatePromptBanner';
+import { WhatsNewModal } from './components/WhatsNewModal';
 import { getDayThemeById, getNightThemeById } from './data/themes';
 import { useAppUpdate } from './hooks/useAppUpdate';
 import { useBabyStore } from './hooks/useBabyStore';
@@ -733,17 +734,22 @@ export default function App() {
               }}
               appVersion={appUpdate.appVersion}
               remoteVersion={appUpdate.remoteVersion}
+              remoteTitle={appUpdate.remoteTitle}
               hasAppUpdate={appUpdate.hasUpdate}
               isCheckingUpdate={appUpdate.isChecking}
               isUpdatingApp={appUpdate.isUpdating}
               onCheckAppUpdate={async () => {
                 const res = await appUpdate.checkForUpdate({ manual: true });
                 if (res.status === 'update-available') {
+                  const nextVer = res.remoteRelease?.version;
+                  const nextTitle = res.remoteRelease?.title;
                   showToast(
-                    `偵測到新版本${res.remoteVersion ? ` (${res.remoteVersion})` : ''}，點選「立即更新」即可無痛升級`
+                    nextTitle
+                      ? `發現新版本${nextVer ? ` (v${nextVer})` : ''}：${nextTitle}`
+                      : `偵測到新版本${nextVer ? ` (v${nextVer})` : ''}，點選「立即更新」即可無痛升級`
                   );
                 } else if (res.status === 'up-to-date') {
-                  showToast(`目前已是最新版本（${appUpdate.appVersion}）`);
+                  showToast(`目前已是最新版本（v${appUpdate.appVersion}）`);
                 } else if (res.status === 'offline') {
                   showToast('目前處於離線狀態，無法檢查新版本');
                 } else {
@@ -751,6 +757,7 @@ export default function App() {
                 }
               }}
               onApplyAppUpdate={() => void appUpdate.applyUpdate()}
+              onOpenWhatsNew={appUpdate.openWhatsNew}
             />
           )}
 
@@ -760,13 +767,21 @@ export default function App() {
           </footer>
         </main>
 
-        {/* Warm Floating PWA Update Prompt Banner */}
+        {/* Warm Floating PWA Update Prompt Banner (previews remote title before reload) */}
         <UpdatePromptBanner
           visible={appUpdate.showUpdateBanner}
           remoteVersion={appUpdate.remoteVersion}
+          remoteTitle={appUpdate.remoteTitle}
           isUpdating={appUpdate.isUpdating}
           onUpdateNow={() => void appUpdate.applyUpdate()}
           onDismiss={appUpdate.dismissBanner}
+        />
+
+        {/* Post-Update What's New Modal (auto-opens once per new version + replayable in Settings) */}
+        <WhatsNewModal
+          open={appUpdate.showWhatsNew}
+          release={appUpdate.currentRelease}
+          onClose={appUpdate.closeWhatsNew}
         />
 
         <BottomNav

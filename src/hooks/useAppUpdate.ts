@@ -1,50 +1,114 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { registerSW } from 'virtual:pwa-register';
+import { AppReleaseInfo, CURRENT_APP_RELEASE } from '../data/appVersion';
 
 interface VersionManifest {
   version?: string;
+  releaseDate?: string;
+  title?: string;
+  highlights?: unknown;
   buildId?: string;
   buildTime?: string;
 }
 
 export type UpdateCheckResult =
-  | { status: 'update-available'; remoteVersion?: string }
+  | { status: 'update-available'; remoteRelease?: AppReleaseInfo }
   | { status: 'up-to-date' }
   | { status: 'offline' }
   | { status: 'error' };
 
-const CURRENT_APP_VERSION: string =
-  typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '2026.12.16';
-const CURRENT_BUILD_ID: string =
-  typeof __APP_BUILD_ID__ !== 'undefined' ? __APP_BUILD_ID__ : '';
-const CURRENT_BUILD_TIME: string =
-  typeof __APP_BUILD_TIME__ !== 'undefined' ? __APP_BUILD_TIME__ : '';
-
+const LAST_SEEN_VERSION_KEY = 'lastSeenAppVersion';
 const POLL_INTERVAL_MS = 10 * 60 * 1000; // Check every 10 minutes in background
-const AUTO_CHECK_MIN_GAP_MS = 15 * 1000; // Throttle rapid visibility switches
+const AUTO_CHECK_MIN_GAP_MS = 15 * 1000; // Throttle rapid foreground switches
+
+function parseVersionManifest(raw: VersionManifest): AppReleaseInfo | null {
+  const version = typeof raw.version === 'string' ? raw.version.trim() : '';
+  const buildId = typeof raw.buildId === 'string' ? raw.buildId.trim() : '';
+  const buildTime = typeof raw.buildTime === 'string' ? raw.buildTime.trim() : '';
+  if (!version && !buildId && !buildTime) return null;
+
+  const highlights = Array.isArray(raw.highlights)
+    ? raw.highlights.filter(
+        (item): item is string => typeof item === 'string' && item.trim().length > 0
+      )
+    : [];
+
+  return {
+    version: version || CURRENT_APP_RELEASE.version,
+    releaseDate:
+      typeof raw.releaseDate === 'string' && raw.releaseDate.trim()
+        ? raw.releaseDate.trim()
+        : CURRENT_APP_RELEASE.releaseDate,
+    title:
+      typeof raw.title === 'string' && raw.title.trim()
+        ? raw.title.trim()
+        : '寶寶成長日誌新版本上線',
+    highlights,
+    buildId: buildId || undefined,
+    buildTime: buildTime || undefined,
+  };
+}
+
+function readLastSeenVersion(): string | null {
+  try {
+    return window.localStorage.getItem(LAST_SEEN_VERSION_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function writeLastSeenVersion(version: string): void {
+  try {
+    window.localStorage.setItem(LAST_SEEN_VERSION_KEY, version);
+  } catch {
+    // Ignore storage quota / private mode errors
+  }
+}
 
 export function useAppUpdate() {
   const [hasUpdate, setHasUpdate] = useState(false);
   const [bannerDismissed, setBannerDismissed] = useState(false);
-  const [remoteVersion, setRemoteVersion] = useState<string | null>(null);
+  const [remoteRelease, setRemoteRelease] = useState<AppReleaseInfo | null>(null);
   const [isChecking, setIsChecking] = useState(false);
   const [isUpdating, setIsUpdating] = useState(false);
   const [lastCheckedAt, setLastCheckedAt] = useState<string | null>(null);
+
+  // Auto-open What's New modal whenever current version differs from lastSeenAppVersion
+  const [showWhatsNew, setShowWhatsNew] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return readLastSeenVersion() !== CURRENT_APP_RELEASE.version;
+  });
 
   const registrationRef = useRef<ServiceWorkerRegistration | null>(null);
   const updateSWRef = useRef<((reloadPage?: boolean) => Promise<void>) | null>(null);
   const lastAutoCheckMsRef = useRef<number>(0);
   const hasReloadedRef = useRef<boolean>(false);
 
-  const markUpdateAvailable = useCallback((nextVersion?: string, forceShowBanner = false) => {
-    setHasUpdate(true);
-    if (nextVersion) {
-      setRemoteVersion(nextVersion);
-    }
-    if (forceShowBanner) {
-      setBannerDismissed(false);
-    }
+  const fetchRemoteManifest = useCallback(async (): Promise<AppReleaseInfo | null> => {
+    const res = await fetch(`/version.json?t=${Date.now()}`, {
+      cache: 'no-store',
+      headers: {
+        'Cache-Control': 'no-cache, no-store, must-revalidate',
+        Pragma: 'no-cache',
+      },
+    });
+    if (!res.ok) return null;
+    const raw = (await res.json()) as VersionManifest;
+    return parseVersionManifest(raw);
   }, []);
+
+  const markUpdateAvailable = useCallback(
+    (nextRelease?: AppReleaseInfo | null, forceShowBanner = false) => {
+      setHasUpdate(true);
+      if (nextRelease) {
+        setRemoteRelease(nextRelease);
+      }
+      if (forceShowBanner) {
+        setBannerDismissed(false);
+      }
+    },
+    []
+  );
 
   const checkForUpdate = useCallback(
     async (options?: { manual?: boolean }): Promise<UpdateCheckResult> => {
@@ -56,7 +120,10 @@ export function useAppUpdate() {
 
       const now = Date.now();
       if (!manual && now - lastAutoCheckMsRef.current < AUTO_CHECK_MIN_GAP_MS) {
-        return { status: hasUpdate ? 'update-available' : 'up-to-date', remoteVersion: remoteVersion || undefined };
+        return {
+          status: hasUpdate ? 'update-available' : 'up-to-date',
+          remoteRelease: remoteRelease || undefined,
+        };
       }
       lastAutoCheckMsRef.current = now;
 
@@ -65,54 +132,46 @@ export function useAppUpdate() {
       }
 
       try {
-        // 1. Trigger Service Worker check if registered
+        // 1. Trigger Service Worker update check if registered
         let swHasWaiting = false;
         const reg = registrationRef.current;
         if (reg) {
           try {
             await reg.update();
           } catch {
-            // Ignore transient SW update errors
+            // Ignore transient SW update check errors
           }
           if (reg.waiting) {
             swHasWaiting = true;
           }
         }
 
-        // 2. Fetch uncached version.json with timestamp query parameter
-        const res = await fetch(`/version.json?t=${Date.now()}`, {
-          cache: 'no-store',
-          headers: {
-            'Cache-Control': 'no-cache, no-store, must-revalidate',
-            Pragma: 'no-cache',
-          },
-        });
-
+        // 2. Fetch uncached /version.json?t=...
+        const manifest = await fetchRemoteManifest();
         setLastCheckedAt(new Date().toISOString());
 
-        if (!res.ok) {
+        if (!manifest) {
           if (swHasWaiting) {
-            markUpdateAvailable(undefined, manual);
-            return { status: 'update-available' };
+            markUpdateAvailable(remoteRelease, manual);
+            return { status: 'update-available', remoteRelease: remoteRelease || undefined };
           }
           return { status: 'error' };
         }
 
-        const manifest = (await res.json()) as VersionManifest;
-        const remoteBuildId = typeof manifest.buildId === 'string' ? manifest.buildId.trim() : '';
-        const remoteBuildTime =
-          typeof manifest.buildTime === 'string' ? manifest.buildTime.trim() : '';
-        const nextVer = typeof manifest.version === 'string' ? manifest.version.trim() : undefined;
+        const versionChanged =
+          Boolean(manifest.version) && manifest.version !== CURRENT_APP_RELEASE.version;
+        const buildIdChanged =
+          Boolean(manifest.buildId) &&
+          Boolean(CURRENT_APP_RELEASE.buildId) &&
+          manifest.buildId !== CURRENT_APP_RELEASE.buildId;
+        const buildTimeChanged =
+          Boolean(manifest.buildTime) &&
+          Boolean(CURRENT_APP_RELEASE.buildTime) &&
+          manifest.buildTime !== CURRENT_APP_RELEASE.buildTime;
 
-        const buildChanged =
-          (Boolean(remoteBuildId) && Boolean(CURRENT_BUILD_ID) && remoteBuildId !== CURRENT_BUILD_ID) ||
-          (Boolean(remoteBuildTime) &&
-            Boolean(CURRENT_BUILD_TIME) &&
-            remoteBuildTime !== CURRENT_BUILD_TIME);
-
-        if (buildChanged || swHasWaiting) {
-          markUpdateAvailable(nextVer, manual || !hasUpdate);
-          return { status: 'update-available', remoteVersion: nextVer };
+        if (versionChanged || buildIdChanged || buildTimeChanged || swHasWaiting) {
+          markUpdateAvailable(manifest, manual || !hasUpdate);
+          return { status: 'update-available', remoteRelease: manifest };
         }
 
         return { status: 'up-to-date' };
@@ -124,20 +183,31 @@ export function useAppUpdate() {
         }
       }
     },
-    [hasUpdate, markUpdateAvailable, remoteVersion]
+    [fetchRemoteManifest, hasUpdate, markUpdateAvailable, remoteRelease]
   );
 
-  // Register Service Worker in prompt mode & listen for updatefound / waiting
+  // Register Service Worker in prompt mode & listen for waiting / updatefound
   useEffect(() => {
     if (typeof window === 'undefined' || !('serviceWorker' in navigator)) {
       return;
     }
 
+    const handleSwWaitingDetected = () => {
+      // Immediately fetch remote version.json so the update banner previews remote title & version
+      fetchRemoteManifest()
+        .then((manifest) => {
+          markUpdateAvailable(manifest, true);
+        })
+        .catch(() => {
+          markUpdateAvailable(null, true);
+        });
+    };
+
     const attachRegistrationListeners = (reg: ServiceWorkerRegistration) => {
       registrationRef.current = reg;
 
       if (reg.waiting) {
-        markUpdateAvailable(undefined, true);
+        handleSwWaitingDetected();
       }
 
       reg.addEventListener('updatefound', () => {
@@ -145,7 +215,7 @@ export function useAppUpdate() {
         if (!installing) return;
         installing.addEventListener('statechange', () => {
           if (installing.state === 'installed' && navigator.serviceWorker.controller) {
-            markUpdateAvailable(undefined, true);
+            handleSwWaitingDetected();
           }
         });
       });
@@ -155,7 +225,7 @@ export function useAppUpdate() {
       const updateSW = registerSW({
         immediate: true,
         onNeedRefresh() {
-          markUpdateAvailable(undefined, true);
+          handleSwWaitingDetected();
         },
         onRegisteredSW(_swUrl, registration) {
           if (registration) {
@@ -165,7 +235,6 @@ export function useAppUpdate() {
       });
       updateSWRef.current = updateSW;
     } catch {
-      // Fallback: still inspect existing registration if available
       navigator.serviceWorker
         .getRegistration()
         .then((reg) => {
@@ -173,9 +242,9 @@ export function useAppUpdate() {
         })
         .catch(() => {});
     }
-  }, [markUpdateAvailable]);
+  }, [fetchRemoteManifest, markUpdateAvailable]);
 
-  // Automatic update checks: on startup, on foreground resume (visibilitychange), and every 10 minutes
+  // Auto-check triggers: startup, foreground resume (visibilitychange / focus), and every 10 minutes
   useEffect(() => {
     const startupTimer = window.setTimeout(() => {
       void checkForUpdate({ manual: false });
@@ -210,8 +279,8 @@ export function useAppUpdate() {
 
   /**
    * Painless one-tap update:
-   * - Clears ONLY static asset Cache Storage entries (caches.keys()).
-   * - NEVER touches localStorage (GAS URL, sync keys, baby profiles, local logs stay 100% preserved).
+   * - Clears ONLY static asset Cache Storage (caches.keys()).
+   * - NEVER clears localStorage (GAS URL, member keys, baby profiles, logs stay 100% preserved).
    * - Sends SKIP_WAITING to waiting SW and reloads cleanly.
    */
   const applyUpdate = useCallback(async () => {
@@ -225,13 +294,12 @@ export function useAppUpdate() {
     };
 
     try {
-      // 1. Delete old static asset caches (never touch localStorage / IndexedDB)
       if (typeof window !== 'undefined' && 'caches' in window) {
         const cacheNames = await window.caches.keys();
         await Promise.all(cacheNames.map((name) => window.caches.delete(name)));
       }
     } catch {
-      // Continue update even if Cache Storage access is restricted
+      // Proceed even if Cache Storage access is restricted
     }
 
     try {
@@ -241,20 +309,19 @@ export function useAppUpdate() {
         });
 
         const reg =
-          registrationRef.current || (await navigator.serviceWorker.getRegistration().catch(() => undefined));
+          registrationRef.current ||
+          (await navigator.serviceWorker.getRegistration().catch(() => undefined));
 
         if (reg?.waiting) {
           reg.waiting.postMessage({ type: 'SKIP_WAITING' });
         } else if (updateSWRef.current) {
-          // Activate waiting SW via vite-plugin-pwa helper without double-reloading
           await updateSWRef.current(false).catch(() => {});
         }
       }
     } catch {
-      // Fallback reload below handles any edge case
+      // Safety fallback reload below
     }
 
-    // Reliable fallback reload in case no waiting SW emitted controllerchange
     window.setTimeout(triggerCleanReload, 750);
   }, [isUpdating]);
 
@@ -262,17 +329,31 @@ export function useAppUpdate() {
     setBannerDismissed(true);
   }, []);
 
+  const closeWhatsNew = useCallback(() => {
+    writeLastSeenVersion(CURRENT_APP_RELEASE.version);
+    setShowWhatsNew(false);
+  }, []);
+
+  const openWhatsNew = useCallback(() => {
+    setShowWhatsNew(true);
+  }, []);
+
   return {
-    appVersion: CURRENT_APP_VERSION,
-    buildTime: CURRENT_BUILD_TIME,
-    remoteVersion,
+    currentRelease: CURRENT_APP_RELEASE,
+    appVersion: CURRENT_APP_RELEASE.version,
+    remoteRelease,
+    remoteVersion: remoteRelease?.version || null,
+    remoteTitle: remoteRelease?.title || null,
     hasUpdate,
     showUpdateBanner: hasUpdate && !bannerDismissed,
+    showWhatsNew,
     isChecking,
     isUpdating,
     lastCheckedAt,
     checkForUpdate,
     applyUpdate,
     dismissBanner,
+    openWhatsNew,
+    closeWhatsNew,
   };
 }

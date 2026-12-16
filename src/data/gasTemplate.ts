@@ -1,12 +1,6 @@
 export const GAS_BACKEND_CODE = `/**
  * 寶寶成長日誌（Nordic Baby Log）Google Apps Script 雲端同步後端
- * 含：一鍵建表 setupAll、Members 金鑰權限驗證、私人 Google Drive 照片自動備份
- *
- * 【3 步驟部署說明】
- * 1. 建立空白 Google 試算表 → 點上方「擴充功能」>「Apps Script」，清空文字後貼上本程式並儲存。
- * 2. 上方函式選單改選「setupAll」→ 按「▶ 執行」（點進階允許授權），系統會自動建立所有分頁與初始金鑰。
- * 3. 右上角「部署」>「新增部署作業」→ 類型選「網頁應用程式」、執行身分「我」、存取權限「所有人」，複製網址！
- * 4. 到試算表下方「Members」分頁複製『爸爸』或『媽媽』的金鑰，貼回 App 即完成綁定。
+ * 含：一鍵建表 setupAll、Members 金鑰權限驗證（admin / collaborator / viewer）、私人 Google Drive 照片自動備份
  */
 
 const SHEET_STATE = 'NordicBabyState';
@@ -30,10 +24,17 @@ function setupAll() {
   const memberSheet = sheets.memberSheet;
   if (memberSheet.getLastRow() <= 1) {
     const nowIso = new Date().toISOString();
-    memberSheet.getRange(2, 1, 3, 7).setValues([
+    memberSheet.getRange(2, 1, 10, 7).setValues([
       ['mem-mom', '媽媽', 'admin', 'active', '不限', generateKey_('adm-mom'), nowIso],
       ['mem-dad', '爸爸', 'admin', 'active', '不限', generateKey_('adm-dad'), nowIso],
-      ['mem-nanny', '陳保母', 'collaborator', 'active', '7', generateKey_('col-nanny'), nowIso],
+      ['mem-agong', '阿公', 'viewer', 'active', '不限', generateKey_('view-agong'), nowIso],
+      ['mem-ama', '阿嬤', 'viewer', 'active', '不限', generateKey_('view-ama'), nowIso],
+      ['mem-waigong', '外公', 'viewer', 'active', '不限', generateKey_('view-waigong'), nowIso],
+      ['mem-waipo', '外婆', 'viewer', 'active', '不限', generateKey_('view-waipo'), nowIso],
+      ['mem-uncle-p', '叔叔', 'viewer', 'active', '不限', generateKey_('view-uncle1'), nowIso],
+      ['mem-uncle-m', '舅舅', 'viewer', 'active', '不限', generateKey_('view-uncle2'), nowIso],
+      ['mem-aunt-m', '阿姨', 'viewer', 'active', '不限', generateKey_('view-aunt1'), nowIso],
+      ['mem-aunt-p', '姑姑', 'viewer', 'active', '不限', generateKey_('view-aunt2'), nowIso],
     ]);
   }
   SpreadsheetApp.flush();
@@ -85,12 +86,14 @@ function validateAccessKey_(memberSheet, key) {
       if (status === 'disabled') {
         return { valid: false, error: '此連線金鑰已被管理員停用' };
       }
+      const rawRole = String(row[2] || 'collaborator').trim();
+      const role = rawRole === 'admin' ? 'admin' : rawRole === 'viewer' ? 'viewer' : 'collaborator';
       return {
         valid: true,
         member: {
           id: String(row[0] || ''),
           name: String(row[1] || ''),
-          role: String(row[2] || 'collaborator') === 'admin' ? 'admin' : 'collaborator',
+          role: role,
           status: 'active',
           viewDaysLimit: row[4] === '不限' || row[4] === '' ? null : Number(row[4]) || 7,
           token: rowKey,
@@ -99,6 +102,30 @@ function validateAccessKey_(memberSheet, key) {
     }
   }
   return { valid: false, error: '專屬連線金鑰不正確，請確認 Members 分頁內容' };
+}
+
+function readAllMembersForAdmin_(memberSheet) {
+  const values = memberSheet.getDataRange().getValues();
+  if (values.length <= 1) return [];
+  const list = [];
+  for (let i = 1; i < values.length; i++) {
+    const row = values[i];
+    const token = String(row[5] || '').trim();
+    const name = String(row[1] || '').trim();
+    if (!token || !name) continue;
+    const rawRole = String(row[2] || 'collaborator').trim();
+    const role = rawRole === 'admin' ? 'admin' : rawRole === 'viewer' ? 'viewer' : 'collaborator';
+    list.push({
+      id: String(row[0] || 'mem-' + i),
+      name: name,
+      role: role,
+      status: String(row[3] || 'active').trim() === 'disabled' ? 'disabled' : 'active',
+      viewDaysLimit: row[4] === '不限' || row[4] === '' ? null : Number(row[4]) || 7,
+      token: token,
+      createdAt: String(row[6] || ''),
+    });
+  }
+  return list;
 }
 
 function getOrCreatePhotoFolder_() {
@@ -227,9 +254,8 @@ function doGet(e) {
       return jsonResponse_({ ok: false, error: auth.error });
     }
 
-    const data = readStateSnapshot_(stateSheet);
-    if (data && Array.isArray(data.logs)) {
-      // 交叉比對 DailyLogs 分頁的 photoDriveUrl，並統一轉為跨手機直連縮圖格式
+    const data = readStateSnapshot_(stateSheet) || {};
+    if (Array.isArray(data.logs)) {
       const driveUrlById = {};
       const logRows = logSheet.getDataRange().getValues();
       for (let i = 1; i < logRows.length; i++) {
@@ -247,6 +273,18 @@ function doGet(e) {
         return item;
       });
     }
+
+    // 僅管理員（爸爸、媽媽）拉取資料時，從 Members 分頁帶回最新成員名單與金鑰同步給前端
+    if (!auth.member || auth.member.role === 'admin') {
+      const sheetMembers = readAllMembersForAdmin_(memberSheet);
+      if (sheetMembers.length > 0) {
+        data.members = sheetMembers;
+      }
+    } else {
+      // 非管理員（僅檢視或一般協作者）隱藏其他成員金鑰清單
+      delete data.members;
+    }
+
     return jsonResponse_({ ok: true, member: auth.member, data: data });
   } catch (err) {
     return jsonResponse_({ ok: false, error: String(err) });
@@ -261,6 +299,11 @@ function doPost(e) {
     const auth = validateAccessKey_(memberSheet, reqKey);
     if (!auth.valid) {
       return jsonResponse_({ ok: false, error: auth.error });
+    }
+
+    // 後端權限防護：僅檢視（viewer）成員不可寫入或修改雲端資料
+    if (auth.member && auth.member.role === 'viewer') {
+      return jsonResponse_({ ok: false, error: '目前為「僅檢視」權限，無法新增或修改資料' });
     }
 
     const snapshot = body.snapshot;
@@ -284,17 +327,18 @@ function doPost(e) {
       const jsonStr = JSON.stringify(snapshot);
       writeStateSnapshot_(stateSheet, jsonStr);
 
-      // 同步成員與連線金鑰至 Members 分頁（保留原本已驗證金鑰不遺失）
+      // 同步成員與連線金鑰至 Members 分頁（支援 admin / collaborator / viewer，並保留原本已驗證金鑰不遺失）
       if (Array.isArray(snapshot.members) && snapshot.members.length > 0 && (!auth.member || auth.member.role === 'admin')) {
         const hasCurrentKey = !reqKey || snapshot.members.some(function (m) { return m.token === reqKey; });
         const memberRows = [['memberId', '成員名稱', '角色', '狀態', '可看天數', '專屬連線金鑰', '建立時間']];
         snapshot.members.forEach(function (m) {
+          const mRole = m.role === 'admin' ? 'admin' : m.role === 'viewer' ? 'viewer' : 'collaborator';
           memberRows.push([
             m.id || '',
             m.name || '',
-            m.role || 'collaborator',
+            mRole,
             m.status || 'active',
-            m.role === 'admin' || m.viewDaysLimit === null ? '不限' : String(m.viewDaysLimit),
+            mRole === 'admin' || m.viewDaysLimit === null || m.viewDaysLimit === '' ? '不限' : String(m.viewDaysLimit),
             m.token || '',
             m.createdAt || '',
           ]);

@@ -37,6 +37,7 @@ interface AnalyticsTabProps {
   logs: DailyLogItem[];
   isDark: boolean;
   activeTheme: ThemePalette;
+  isViewer?: boolean;
   onUpdateTargetMilk: (targetMl: number) => void;
   onNavigateToDate: (dateKey: string) => void;
 }
@@ -80,6 +81,7 @@ export const AnalyticsTab: React.FC<AnalyticsTabProps> = ({
   logs,
   isDark,
   activeTheme,
+  isViewer = false,
   onUpdateTargetMilk,
   onNavigateToDate,
 }) => {
@@ -279,20 +281,22 @@ export const AnalyticsTab: React.FC<AnalyticsTabProps> = ({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              setTargetInput(String(profile.dailyMilkTargetMl));
-              setEditingTarget((prev) => !prev);
-            }}
-            className="min-h-[34px] px-2.5 rounded-xl bg-theme-bg border border-theme-border text-[11px] font-semibold text-theme-text flex items-center gap-1 shrink-0 whitespace-nowrap"
-          >
-            <SlidersHorizontal className="w-3 h-3 text-[#E09F67]" />
-            <span>目標線</span>
-          </button>
+          {!isViewer && (
+            <button
+              type="button"
+              onClick={() => {
+                setTargetInput(String(profile.dailyMilkTargetMl));
+                setEditingTarget((prev) => !prev);
+              }}
+              className="min-h-[34px] px-2.5 rounded-xl bg-theme-bg border border-theme-border text-[11px] font-semibold text-theme-text flex items-center gap-1 shrink-0 whitespace-nowrap"
+            >
+              <SlidersHorizontal className="w-3 h-3 text-[#E09F67]" />
+              <span>目標線</span>
+            </button>
+          )}
         </div>
 
-        {editingTarget && (
+        {!isViewer && editingTarget && (
           <div className="p-3 rounded-xl bg-theme-bg border border-theme-border flex items-center gap-2">
             <label className="text-xs text-theme-muted whitespace-nowrap">
               每日目標 (ml)

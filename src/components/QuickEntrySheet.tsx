@@ -24,6 +24,7 @@ import {
   Utensils,
   X,
 } from 'lucide-react';
+import { useSwipeToDismiss } from '../hooks/useSwipeToDismiss';
 import {
   ActiveSleepSession,
   AllergyReaction,
@@ -374,6 +375,8 @@ export const QuickEntrySheet: React.FC<QuickEntrySheetProps> = ({
     }
   }, [open]);
 
+  const swipe = useSwipeToDismiss({ open, onClose });
+
   if (!open) return null;
 
   const activeType: LogType = editingItem ? editingItem.type : entryType;
@@ -672,6 +675,7 @@ export const QuickEntrySheet: React.FC<QuickEntrySheetProps> = ({
   return (
     <div
       className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 backdrop-blur-xs"
+      style={swipe.backdropStyle}
       onClick={onClose}
     >
       <div
@@ -679,10 +683,14 @@ export const QuickEntrySheet: React.FC<QuickEntrySheetProps> = ({
         aria-modal="true"
         aria-label={headerInfo[activeType].title}
         className="w-full max-w-md max-h-[92vh] flex flex-col rounded-t-3xl bg-theme-bg dark:bg-theme-card border-t border-x border-theme-border shadow-2xl overflow-hidden"
+        style={swipe.sheetStyle}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Drag handle */}
-        <div className="pt-3 pb-1 flex justify-center shrink-0">
+        <div
+          {...swipe.headerTouchHandlers}
+          className="pt-3 pb-1.5 flex justify-center shrink-0 touch-none select-none cursor-grab active:cursor-grabbing"
+        >
           <div className="w-10 h-1.5 rounded-full bg-[#CBD5CE] dark:bg-[#49514C]" />
         </div>
 
@@ -698,7 +706,10 @@ export const QuickEntrySheet: React.FC<QuickEntrySheetProps> = ({
         ) : (
           <>
             {/* Sheet Header */}
-            <div className="px-5 py-2.5 flex items-center justify-between gap-2 border-b border-theme-border shrink-0">
+            <div
+              {...swipe.headerTouchHandlers}
+              className="px-5 py-2.5 flex items-center justify-between gap-2 border-b border-theme-border shrink-0 touch-none select-none"
+            >
               <div className={`flex items-center gap-2 font-bold text-base min-w-0 ${headerInfo[activeType].color}`}>
                 {headerInfo[activeType].icon}
                 <span className="text-theme-text truncate">{headerInfo[activeType].title}</span>
@@ -746,7 +757,12 @@ export const QuickEntrySheet: React.FC<QuickEntrySheetProps> = ({
             )}
 
             {/* Scrollable Body */}
-            <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto px-5 py-4 space-y-5">
+            <form
+              ref={swipe.scrollContainerRef}
+              {...swipe.contentTouchHandlers}
+              onSubmit={handleSubmit}
+              className="flex-1 overflow-y-auto px-5 py-4 space-y-5"
+            >
           {/* 1. MILK FORM (Formula / Breast Bottle / Direct / Mixed) */}
           {activeType === 'milk' && (
             <>

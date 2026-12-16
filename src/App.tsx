@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Bell, Camera, MessageCircle, WifiOff, X } from 'lucide-react';
+import { Bell, Camera, Eye, MessageCircle, WifiOff, X } from 'lucide-react';
 import { AnalyticsTab } from './components/AnalyticsTab';
 import { BabyAlbumTab } from './components/BabyAlbumTab';
 import { BabyProfileModal } from './components/BabyProfileModal';
@@ -30,6 +30,7 @@ import {
   FamilyMember,
   LogType,
   MedicineLogItem,
+  MemberRole,
   MilkLogItem,
   NightThemeId,
   TabKey,
@@ -82,6 +83,8 @@ export default function App() {
   const collabNotify = useCollabNotify();
   const appUpdate = useAppUpdate();
   const caregiverRef = useRef('媽媽');
+  const roleRef = useRef<MemberRole>('admin');
+  const babyNameRef = useRef('寶寶');
 
   const { processPulledLogs, activeBanner, dismissBanner } = collabNotify;
 
@@ -89,6 +92,8 @@ export default function App() {
     (pulledLogs: DailyLogItem[], info: { isReset: boolean }) => {
       processPulledLogs(pulledLogs, caregiverRef.current, {
         isReset: info.isReset,
+        role: roleRef.current,
+        babyName: babyNameRef.current,
       });
     },
     [processPulledLogs]
@@ -105,6 +110,9 @@ export default function App() {
     onCloudPullData: handleCloudPullData,
   });
   caregiverRef.current = store.caregiver;
+  roleRef.current = store.currentRole;
+  babyNameRef.current = store.activeBaby.name;
+  const isViewer = store.currentRole === 'viewer';
 
   const todayKey = toLocalDateKey(new Date());
   const [selectedDateKey, setSelectedDateKey] = useState<string>(todayKey);
@@ -235,18 +243,21 @@ export default function App() {
   };
 
   const handleOpenQuickAdd = (type: LogType) => {
+    if (isViewer) return;
     setEditingItem(null);
     setSheetType(type);
     setSheetOpen(true);
   };
 
   const handleEditItem = (item: DailyLogItem) => {
+    if (isViewer) return;
     setEditingItem(item);
     setSheetType(item.type);
     setSheetOpen(true);
   };
 
   const handleSaveLog = (item: DailyLogItem) => {
+    if (isViewer) return;
     const isNew = !editingItem;
     store.upsertLog(item);
     collabNotify.markLocalSaveSeen(item.timestamp);
@@ -257,11 +268,13 @@ export default function App() {
   };
 
   const handleDeleteLog = (id: string) => {
+    if (isViewer) return;
     store.deleteLog(id);
     showToast('已刪除紀錄');
   };
 
   const handleSavePhotoNote = (log: DailyLogItem, nextNote: string) => {
+    if (isViewer) return;
     const updated = applyCaptionUpdateToLog(log, nextNote);
     store.upsertLog(updated);
     collabNotify.markLocalSaveSeen(updated.timestamp);
@@ -269,12 +282,14 @@ export default function App() {
   };
 
   const handleQuickRepeatMilk = (item: MilkLogItem) => {
+    if (isViewer) return;
     store.upsertLog(item);
     collabNotify.markLocalSaveSeen(item.timestamp);
     showToast('已快速寫入一餐相同規格', maybeLineShareUrl(item));
   };
 
   const handleQuickCheckSupplement = (supplementName: string) => {
+    if (isViewer) return;
     const now = new Date();
     const hm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
     const timestamp =
@@ -299,11 +314,13 @@ export default function App() {
   };
 
   const handleUncheckSupplement = (supplementName: string, logIds: string[]) => {
+    if (isViewer) return;
     logIds.forEach((id) => store.deleteLog(id));
     showToast(`已取消「${supplementName}」的打卡紀錄`);
   };
 
   const handleStopSleepTimer = (note?: string) => {
+    if (isViewer) return;
     const saved = store.stopSleepTimer(note);
     if (saved) {
       collabNotify.markLocalSaveSeen(saved.timestamp);
@@ -348,6 +365,24 @@ export default function App() {
       document.body.removeChild(ta);
     }
     showToast(`已複製「${member.name}」的專屬邀請連結！`);
+  };
+
+  const handleCopyMemberToken = async (member: FamilyMember) => {
+    const token = member.token || '';
+    if (!token) return;
+    try {
+      await navigator.clipboard.writeText(token);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = token;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+    showToast(`已複製「${member.name}」的專屬金鑰！`);
   };
 
   const handleSelectDayTheme = (id: DayThemeId) => {
@@ -476,6 +511,19 @@ export default function App() {
           }}
         />
 
+        {/* Warm Read-Only Status Banner for Viewer Role */}
+        {isViewer && (
+          <div
+            role="status"
+            className="px-4 py-2 bg-[#6D8EA0]/12 dark:bg-[#80A2B5]/16 border-b border-[#6D8EA0]/25 flex items-center gap-2 text-xs font-medium text-[#3C6073] dark:text-[#B4D3E3]"
+          >
+            <Eye className="w-3.5 h-3.5 shrink-0" />
+            <span className="leading-snug">
+              目前為「{store.caregiver}（僅檢視模式）」・可隨時瀏覽{store.activeBaby.name}最新動態與相簿
+            </span>
+          </div>
+        )}
+
         {/* Non-intrusive offline connectivity bar */}
         {!store.isOnline && (
           <div className="px-4 py-2 bg-[#E09F67]/18 dark:bg-[#D89D6A]/20 border-b border-[#E09F67]/30 flex items-center gap-2 text-xs font-medium text-[#9A5D28] dark:text-[#F0C196]">
@@ -500,12 +548,15 @@ export default function App() {
               viewDaysLimit={store.viewDaysLimit}
               activeSleep={store.activeSleep}
               isChristmasActive={christmas.isChristmasActive}
+              isViewer={isViewer}
               onSelectDate={setSelectedDateKey}
               onSaveHandoverNote={(next) => {
+                if (isViewer) return;
                 store.updateHandoverNote(next);
                 showToast('已更新交接叮嚀');
               }}
               onSaveFeedReminderSettings={(patch) => {
+                if (isViewer) return;
                 store.updateProfile(patch);
                 const enabledCount = [
                   patch.feedReminderEnabled ? '喝奶' : null,
@@ -532,6 +583,7 @@ export default function App() {
               onUncheckSupplement={handleUncheckSupplement}
               onStopSleepTimer={() => handleStopSleepTimer()}
               onCancelSleepTimer={() => {
+                if (isViewer) return;
                 store.cancelSleepTimer();
                 showToast('已取消本次睡眠計時');
               }}
@@ -542,6 +594,7 @@ export default function App() {
             <BabyAlbumTab
               profile={store.activeBaby}
               logs={store.activeBabyLogs}
+              isViewer={isViewer}
               onOpenQuickPhoto={() => handleOpenQuickAdd('photo')}
               onSavePhotoNote={handleSavePhotoNote}
               onEditingChange={setIsPhotoCaptionEditing}
@@ -554,7 +607,9 @@ export default function App() {
               logs={store.activeBabyLogs}
               isDark={isDark}
               activeTheme={activeTheme}
+              isViewer={isViewer}
               onUpdateTargetMilk={(targetMl) => {
+                if (isViewer) return;
                 store.updateProfile({ dailyMilkTargetMl: targetMl });
                 showToast(`已更新每日目標奶量為 ${targetMl} ml`);
               }}
@@ -575,6 +630,7 @@ export default function App() {
               medical={store.activeBabyMedical}
               isDark={isDark}
               activeTheme={activeTheme}
+              isViewer={isViewer}
               onUpsertGrowth={(rec) => {
                 store.upsertGrowth(rec);
                 showToast('已儲存生長量測紀錄');
@@ -657,6 +713,10 @@ export default function App() {
                 setEditingMember(member);
                 setMemberModalOpen(true);
               }}
+              onUpsertMember={(member, toastMsg) => {
+                store.upsertMember(member);
+                showToast(toastMsg || `已更新「${member.name}」的權限設定並同步`);
+              }}
               onToggleMemberStatus={(id) => {
                 const target = store.members.find((m) => m.id === id);
                 store.toggleMemberStatus(id);
@@ -677,7 +737,9 @@ export default function App() {
                     : '已刪除成員（過往紀錄與照片皆 100% 保留）'
                 );
               }}
+              onBuildInviteUrl={store.buildInviteUrl}
               onCopyInviteLink={(member) => void handleCopyInviteLink(member)}
+              onCopyMemberToken={(member) => void handleCopyMemberToken(member)}
               onPreviewMember={(member) => {
                 store.enterMemberPreview(member);
                 setActiveTab('daily');
@@ -902,7 +964,7 @@ export default function App() {
           babyBirthDate={store.activeBaby.birthDate}
           onChangeIndex={setCollabLightboxIndex}
           onClose={() => setCollabLightboxIndex(null)}
-          onSaveNote={handleSavePhotoNote}
+          onSaveNote={isViewer ? undefined : handleSavePhotoNote}
           onEditingChange={setIsPhotoCaptionEditing}
         />
 

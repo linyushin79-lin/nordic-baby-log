@@ -14,6 +14,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { useSwipeToDismiss } from '../hooks/useSwipeToDismiss';
 import {
   BabyProfile,
   FeedPrepReminderMinutes,
@@ -182,6 +183,8 @@ export const NextFeedReminderModal: React.FC<NextFeedReminderModalProps> = ({
     setNotifPerm(getNotificationPermissionState());
     setTestFeedback(null);
   }, [open, initialTab]);
+
+  const swipe = useSwipeToDismiss({ open, onClose });
 
   if (!open) return null;
 
@@ -388,6 +391,7 @@ export const NextFeedReminderModal: React.FC<NextFeedReminderModalProps> = ({
   return (
     <div
       className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 backdrop-blur-xs"
+      style={swipe.backdropStyle}
       onClick={onClose}
     >
       <div
@@ -395,15 +399,22 @@ export const NextFeedReminderModal: React.FC<NextFeedReminderModalProps> = ({
         aria-modal="true"
         aria-label={`${profile.name} 通知提醒中心`}
         className="w-full max-w-md max-h-[92vh] flex flex-col rounded-t-3xl bg-theme-bg dark:bg-theme-card border-t border-x border-theme-border shadow-2xl overflow-hidden"
+        style={swipe.sheetStyle}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Drag handle */}
-        <div className="pt-3 pb-1 flex justify-center shrink-0">
+        <div
+          {...swipe.headerTouchHandlers}
+          className="pt-3 pb-1.5 flex justify-center shrink-0 touch-none select-none cursor-grab active:cursor-grabbing"
+        >
           <div className="w-10 h-1.5 rounded-full bg-[#CBD5CE] dark:bg-[#49514C]" />
         </div>
 
         {/* Header */}
-        <div className="px-5 py-2.5 flex items-center justify-between border-b border-theme-border shrink-0">
+        <div
+          {...swipe.headerTouchHandlers}
+          className="px-5 py-2.5 flex items-center justify-between border-b border-theme-border shrink-0 touch-none select-none"
+        >
           <div className="flex items-center gap-2 font-bold text-base text-theme-text truncate">
             <Bell className="w-4 h-4 text-[#E09F67] shrink-0" />
             <span className="truncate">{profile.name} 通知提醒中心</span>
@@ -457,7 +468,11 @@ export const NextFeedReminderModal: React.FC<NextFeedReminderModalProps> = ({
         </div>
 
         {/* Scrollable Body */}
-        <div className="flex-1 overflow-y-auto px-5 py-3.5 space-y-4">
+        <div
+          ref={swipe.scrollContainerRef}
+          {...swipe.contentTouchHandlers}
+          className="flex-1 overflow-y-auto px-5 py-3.5 space-y-4"
+        >
           {/* TAB 1: NEXT FEED REMINDER */}
           {activeTab === 'feed' && (
             <>

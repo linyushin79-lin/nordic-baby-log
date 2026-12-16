@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { CalendarDays, KeyRound, Shield, ShieldCheck, Trash2, X } from 'lucide-react';
-import { generateInviteToken } from '../hooks/useBabyStore';
+import { CalendarDays, Eye, KeyRound, Shield, ShieldCheck, Trash2, X } from 'lucide-react';
+import { generateMemberToken } from '../hooks/useBabyStore';
+import { useSwipeToDismiss } from '../hooks/useSwipeToDismiss';
 import { FamilyMember, MemberRole, MemberStatus, ViewDaysLimit } from '../types/baby';
 
 interface MemberModalProps {
@@ -19,9 +20,10 @@ export const MemberModal: React.FC<MemberModalProps> = ({
   onDelete,
 }) => {
   const [name, setName] = useState('');
-  const [role, setRole] = useState<MemberRole>('collaborator');
+  const [role, setRole] = useState<MemberRole>('viewer');
   const [status, setStatus] = useState<MemberStatus>('active');
-  const [viewDaysLimit, setViewDaysLimit] = useState<ViewDaysLimit>(7);
+  const [viewDaysLimit, setViewDaysLimit] = useState<ViewDaysLimit>(null);
+  const [customDaysInput, setCustomDaysInput] = useState('');
   const [adminNote, setAdminNote] = useState('');
 
   const wasOpenRef = useRef(false);
@@ -40,16 +42,21 @@ export const MemberModal: React.FC<MemberModalProps> = ({
       setName(currentMember.name);
       setRole(currentMember.role);
       setStatus(currentMember.status);
-      setViewDaysLimit(currentMember.role === 'admin' ? null : currentMember.viewDaysLimit);
+      const limit = currentMember.role === 'admin' ? null : currentMember.viewDaysLimit;
+      setViewDaysLimit(limit);
+      setCustomDaysInput(limit !== null && limit !== 7 && limit !== 30 ? String(limit) : '');
       setAdminNote(currentMember.adminNote || '');
     } else {
       setName('');
-      setRole('collaborator');
+      setRole('viewer');
       setStatus('active');
-      setViewDaysLimit(7);
+      setViewDaysLimit(null);
+      setCustomDaysInput('');
       setAdminNote('');
     }
   }, [open]);
+
+  const swipe = useSwipeToDismiss({ open, onClose });
 
   if (!open) return null;
 
@@ -57,8 +64,7 @@ export const MemberModal: React.FC<MemberModalProps> = ({
     setRole(nextRole);
     if (nextRole === 'admin') {
       setViewDaysLimit(null);
-    } else if (viewDaysLimit === null) {
-      setViewDaysLimit(7);
+      setCustomDaysInput('');
     }
   };
 
@@ -67,13 +73,21 @@ export const MemberModal: React.FC<MemberModalProps> = ({
     const cleanName = name.trim();
     if (!cleanName) return;
 
+    const parsedCustom = customDaysInput.trim() ? Math.round(Number(customDaysInput.trim())) : NaN;
+    const resolvedDays: ViewDaysLimit =
+      role === 'admin'
+        ? null
+        : Number.isFinite(parsedCustom) && parsedCustom > 0
+          ? parsedCustom
+          : viewDaysLimit;
+
     const member: FamilyMember = {
       id: editingMember?.id || `mem-${Date.now()}`,
       name: cleanName,
       role,
       status,
-      viewDaysLimit: role === 'admin' ? null : viewDaysLimit,
-      token: editingMember?.token || generateInviteToken(),
+      viewDaysLimit: resolvedDays,
+      token: editingMember?.token || generateMemberToken(role, cleanName),
       adminNote: adminNote.trim() || undefined,
       createdAt: editingMember?.createdAt || new Date().toISOString(),
     };
@@ -84,6 +98,7 @@ export const MemberModal: React.FC<MemberModalProps> = ({
   return (
     <div
       className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 backdrop-blur-xs"
+      style={swipe.backdropStyle}
       onClick={onClose}
     >
       <div
@@ -91,13 +106,20 @@ export const MemberModal: React.FC<MemberModalProps> = ({
         aria-modal="true"
         aria-label={editingMember ? '編輯成員權限' : '新增成員與邀請權限'}
         className="w-full max-w-md max-h-[92vh] flex flex-col rounded-t-3xl bg-theme-bg dark:bg-theme-card border-t border-x border-theme-border shadow-2xl overflow-hidden"
+        style={swipe.sheetStyle}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="pt-3 pb-1 flex justify-center shrink-0">
+        <div
+          {...swipe.headerTouchHandlers}
+          className="pt-3 pb-1.5 flex justify-center shrink-0 touch-none select-none cursor-grab active:cursor-grabbing"
+        >
           <div className="w-10 h-1.5 rounded-full bg-[#CBD5CE] dark:bg-[#49514C]" />
         </div>
 
-        <div className="px-5 py-2.5 flex items-center justify-between border-b border-theme-border shrink-0">
+        <div
+          {...swipe.headerTouchHandlers}
+          className="px-5 py-2.5 flex items-center justify-between border-b border-theme-border shrink-0 touch-none select-none"
+        >
           <div className="flex items-center gap-2 font-bold text-base text-theme-text">
             <KeyRound className="w-4 h-4 text-[#6B9080]" />
             <span>{editingMember ? '編輯成員權限' : '新增成員與邀請連結'}</span>
@@ -112,7 +134,12 @@ export const MemberModal: React.FC<MemberModalProps> = ({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
+        <form
+          ref={swipe.scrollContainerRef}
+          {...swipe.contentTouchHandlers}
+          onSubmit={handleSubmit}
+          className="flex-1 overflow-y-auto px-5 py-4 space-y-4"
+        >
           {/* Display Name */}
           <div>
             <label className="block text-xs font-medium text-theme-muted mb-1.5">
@@ -123,32 +150,32 @@ export const MemberModal: React.FC<MemberModalProps> = ({
               value={name}
               onChange={(e) => setName(e.target.value)}
               required
-              placeholder="例如：陳保母、阿嬤、外婆、爸爸"
+              placeholder="例如：陳保母、乾媽、大伯、阿嬤"
               className="w-full min-h-[44px] px-3.5 rounded-xl bg-theme-card border border-theme-border text-sm font-medium text-theme-text"
             />
           </div>
 
-          {/* Role Selector */}
+          {/* Role Selector (3 roles) */}
           <div>
             <label className="block text-xs font-medium text-theme-muted mb-2">
               權限角色
             </label>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 gap-2">
               <button
                 type="button"
-                onClick={() => handleRoleChange('admin')}
+                onClick={() => handleRoleChange('viewer')}
                 className={`p-3 rounded-2xl border text-left transition-colors ${
-                  role === 'admin'
-                    ? 'bg-[#6B9080]/14 border-[#6B9080] text-theme-text'
+                  role === 'viewer'
+                    ? 'bg-[#6D8EA0]/16 border-[#6D8EA0] text-theme-text'
                     : 'bg-theme-card border-theme-border'
                 }`}
               >
                 <div className="flex items-center gap-1.5 text-xs font-bold">
-                  <ShieldCheck className="w-4 h-4 text-[#6B9080]" />
-                  <span>管理員</span>
+                  <Eye className="w-4 h-4 text-[#6D8EA0]" />
+                  <span>僅檢視（親友看寶寶）</span>
                 </div>
                 <p className="text-[11px] text-theme-muted mt-1 leading-snug">
-                  可看全部歷史、修改設定與停用成員
+                  只能看紀錄與照片，不能新增、編輯或刪除；僅在有新照片時通知
                 </p>
               </button>
 
@@ -163,10 +190,28 @@ export const MemberModal: React.FC<MemberModalProps> = ({
               >
                 <div className="flex items-center gap-1.5 text-xs font-bold">
                   <Shield className="w-4 h-4 text-[#E09F67]" />
-                  <span>協作者（保母/家人）</span>
+                  <span>可記錄（協作者／保母）</span>
                 </div>
                 <p className="text-[11px] text-theme-muted mt-1 leading-snug">
-                  僅可新增與查看日誌，隱藏權限與雲端設定
+                  可一起新增與編輯日誌，隱藏成員管理與雲端金鑰設定
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleRoleChange('admin')}
+                className={`p-3 rounded-2xl border text-left transition-colors ${
+                  role === 'admin'
+                    ? 'bg-[#6B9080]/14 border-[#6B9080] text-theme-text'
+                    : 'bg-theme-card border-theme-border'
+                }`}
+              >
+                <div className="flex items-center gap-1.5 text-xs font-bold">
+                  <ShieldCheck className="w-4 h-4 text-[#6B9080]" />
+                  <span>管理員（爸爸／媽媽）</span>
+                </div>
+                <p className="text-[11px] text-theme-muted mt-1 leading-snug">
+                  可記錄、管理所有成員金鑰、修改寶寶設定與雲端綁定
                 </p>
               </button>
             </div>
@@ -187,7 +232,7 @@ export const MemberModal: React.FC<MemberModalProps> = ({
                     : 'bg-theme-card border-theme-border'
                 }`}
               >
-                🟢 啟用中
+                啟用中
               </button>
               <button
                 type="button"
@@ -198,7 +243,7 @@ export const MemberModal: React.FC<MemberModalProps> = ({
                     : 'bg-theme-card border-theme-border'
                 }`}
               >
-                🔴 停用（連結將無法進入）
+                已停用（連結無法進入）
               </button>
             </div>
           </div>
@@ -215,27 +260,51 @@ export const MemberModal: React.FC<MemberModalProps> = ({
                 管理員固定為「<strong>不限天數</strong>」，可查閱完整歷史紀錄。
               </div>
             ) : (
-              <div className="space-y-1.5">
-                {(
-                  [
-                    { val: 7 as ViewDaysLimit, label: '僅看最近 7 天（推薦日托保母）' },
-                    { val: 30 as ViewDaysLimit, label: '僅看最近 30 天' },
-                    { val: null as ViewDaysLimit, label: '不限天數（全部歷史紀錄）' },
-                  ]
-                ).map((opt) => (
-                  <button
-                    key={String(opt.val)}
-                    type="button"
-                    onClick={() => setViewDaysLimit(opt.val)}
-                    className={`w-full min-h-[42px] px-3 rounded-xl text-xs font-medium text-left border transition-colors ${
-                      viewDaysLimit === opt.val
-                        ? 'bg-[#6D8EA0]/16 border-[#6D8EA0] text-theme-text font-semibold'
-                        : 'bg-theme-bg border-theme-border text-theme-muted'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
+              <div className="space-y-2">
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { val: null as ViewDaysLimit, label: '不限天數' },
+                      { val: 7 as ViewDaysLimit, label: '最近 7 天' },
+                      { val: 30 as ViewDaysLimit, label: '最近 30 天' },
+                    ]
+                  ).map((opt) => (
+                    <button
+                      key={String(opt.val)}
+                      type="button"
+                      onClick={() => {
+                        setViewDaysLimit(opt.val);
+                        setCustomDaysInput('');
+                      }}
+                      className={`min-h-[38px] px-2 rounded-xl text-xs font-semibold border transition-colors ${
+                        viewDaysLimit === opt.val && !customDaysInput
+                          ? 'bg-[#6D8EA0]/16 border-[#6D8EA0] text-theme-text'
+                          : 'bg-theme-bg border-theme-border text-theme-muted'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] text-theme-muted whitespace-nowrap">自訂天數：</span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={customDaysInput}
+                    onChange={(e) => {
+                      const clean = e.target.value.replace(/[^0-9]/g, '');
+                      setCustomDaysInput(clean);
+                      const n = Number(clean);
+                      if (clean && Number.isFinite(n) && n > 0) {
+                        setViewDaysLimit(n);
+                      }
+                    }}
+                    placeholder="輸入數字，如 14"
+                    className="flex-1 min-h-[36px] px-2.5 rounded-xl bg-theme-bg border border-theme-border text-xs font-num text-theme-text"
+                  />
+                  <span className="text-[11px] text-theme-muted">天</span>
+                </div>
               </div>
             )}
           </div>

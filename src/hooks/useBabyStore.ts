@@ -37,6 +37,7 @@ const STORAGE_KEYS = {
   ACTIVE_SLEEP: 'nordic_baby_active_sleep_v1',
   ACTIVE_BABY_ID: 'nordic_baby_active_baby_id_v1',
   INVITE_SESSION: 'nordic_baby_invite_session_v1',
+  CLOUD_MEMBER: 'nordic_baby_cloud_member_v1',
 };
 
 export function isDemoLogItem(item: DailyLogItem): boolean {
@@ -131,11 +132,34 @@ export function isValidGasUrl(url: string): boolean {
 
 export function generateInviteToken(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
-    const bytes = new Uint8Array(8);
+    const bytes = new Uint8Array(6);
     crypto.getRandomValues(bytes);
     return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
   }
-  return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+  return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`.slice(0, 12);
+}
+
+const MEMBER_SLUG_MAP: Record<string, string> = {
+  媽媽: 'mom',
+  爸爸: 'dad',
+  阿公: 'agong',
+  阿嬤: 'ama',
+  外公: 'waigong',
+  外婆: 'waipo',
+  叔叔: 'shushu',
+  舅舅: 'jiujiu',
+  阿姨: 'ayi',
+  姑姑: 'gugu',
+};
+
+export function generateMemberToken(role: MemberRole, nameHint?: string): string {
+  const prefix = role === 'admin' ? 'adm' : role === 'viewer' ? 'view' : 'col';
+  const trimmed = (nameHint || '').trim();
+  const mapped = MEMBER_SLUG_MAP[trimmed];
+  const asciiSlug = trimmed.replace(/[^a-zA-Z0-9]/g, '').toLowerCase().slice(0, 8);
+  const slug = mapped || asciiSlug || (role === 'viewer' ? 'fam' : role === 'admin' ? 'owner' : 'care');
+  const code = generateInviteToken().slice(0, 8);
+  return `${prefix}-${slug}-${code}`;
 }
 
 function normalizeBabyProfile(raw: Partial<BabyProfile>, fallbackId: string): BabyProfile {
@@ -201,40 +225,64 @@ function normalizeBabyProfile(raw: Partial<BabyProfile>, fallbackId: string): Ba
   };
 }
 
-function defaultMembersList(): FamilyMember[] {
+export function createDefaultMembersList(): FamilyMember[] {
   const nowIso = new Date().toISOString();
-  return [
-    {
-      id: 'mem-mom',
-      name: '媽媽',
-      role: 'admin',
-      status: 'active',
-      viewDaysLimit: null,
-      token: 'adm-mom-9f3a8c',
-      adminNote: '主要管理員',
-      createdAt: nowIso,
-    },
-    {
-      id: 'mem-dad',
-      name: '爸爸',
-      role: 'admin',
-      status: 'active',
-      viewDaysLimit: null,
-      token: 'adm-dad-4b7e2d',
-      adminNote: '夜奶主力管理員',
-      createdAt: nowIso,
-    },
-    {
-      id: 'mem-nanny',
-      name: '陳保母',
-      role: 'collaborator',
-      status: 'active',
-      viewDaysLimit: 7,
-      token: 'col-nanny-7k2p9x',
-      adminNote: '週一至週五日托照顧（08:30–18:00）',
-      createdAt: nowIso,
-    },
+  const presets: Array<{
+    id: string;
+    name: string;
+    role: MemberRole;
+    slug: string;
+    adminNote?: string;
+  }> = [
+    { id: 'mem-mom', name: '媽媽', role: 'admin', slug: 'mom', adminNote: '主要管理員' },
+    { id: 'mem-dad', name: '爸爸', role: 'admin', slug: 'dad', adminNote: '共同管理員' },
+    { id: 'mem-agong', name: '阿公', role: 'viewer', slug: 'agong' },
+    { id: 'mem-ama', name: '阿嬤', role: 'viewer', slug: 'ama' },
+    { id: 'mem-waigong', name: '外公', role: 'viewer', slug: 'waigong' },
+    { id: 'mem-waipo', name: '外婆', role: 'viewer', slug: 'waipo' },
+    { id: 'mem-shushu', name: '叔叔', role: 'viewer', slug: 'shushu' },
+    { id: 'mem-jiujiu', name: '舅舅', role: 'viewer', slug: 'jiujiu' },
+    { id: 'mem-ayi', name: '阿姨', role: 'viewer', slug: 'ayi' },
+    { id: 'mem-gugu', name: '姑姑', role: 'viewer', slug: 'gugu' },
   ];
+  return presets.map((p) => {
+    const prefix = p.role === 'admin' ? 'adm' : 'view';
+    return {
+      id: p.id,
+      name: p.name,
+      role: p.role,
+      status: 'active',
+      viewDaysLimit: null,
+      token: `${prefix}-${p.slug}-${generateInviteToken().slice(0, 8)}`,
+      adminNote: p.adminNote,
+      createdAt: nowIso,
+    };
+  });
+}
+
+function normalizeMemberRecord(raw: Partial<FamilyMember>, idx: number): FamilyMember {
+  const role: MemberRole =
+    raw.role === 'admin' || raw.role === 'viewer' || raw.role === 'collaborator'
+      ? raw.role
+      : 'collaborator';
+  const rawDays = raw.viewDaysLimit;
+  const parsedDays: ViewDaysLimit =
+    role === 'admin' || rawDays === null || rawDays === undefined
+      ? null
+      : typeof rawDays === 'number' && Number.isFinite(rawDays) && rawDays > 0
+        ? Math.round(rawDays)
+        : null;
+  const cleanName = (raw.name || '未命名成員').trim();
+  return {
+    id: raw.id || `mem-${idx + 1}`,
+    name: cleanName,
+    role,
+    status: raw.status === 'disabled' ? 'disabled' : 'active',
+    viewDaysLimit: parsedDays,
+    token: (raw.token || '').trim() || generateMemberToken(role, cleanName),
+    adminNote: raw.adminNote,
+    createdAt: raw.createdAt || new Date().toISOString(),
+  };
 }
 
 function normalizePayload(raw: SyncPayload): SyncPayload {
@@ -253,8 +301,20 @@ function normalizePayload(raw: SyncPayload): SyncPayload {
       : [normalizedProfile];
 
   const firstBabyId = babies[0].id;
+  const rawMembers = Array.isArray(raw.members) && raw.members.length > 0 ? raw.members : null;
+  // Upgrade untouched legacy 3-member demo seed to the new 10-member default roster (parents + 8 viewer relatives)
+  const isUntouchedLegacy3Members =
+    Boolean(raw.isDemoData) &&
+    rawMembers !== null &&
+    rawMembers.length === 3 &&
+    rawMembers.some((m) => m.id === 'mem-mom') &&
+    rawMembers.some((m) => m.id === 'mem-dad') &&
+    rawMembers.some((m) => m.id === 'mem-nanny');
+
   const members: FamilyMember[] =
-    Array.isArray(raw.members) && raw.members.length > 0 ? raw.members : defaultMembersList();
+    rawMembers && !isUntouchedLegacy3Members
+      ? rawMembers.map((m, idx) => normalizeMemberRecord(m, idx))
+      : createDefaultMembersList();
 
   const defaultNote =
     raw.handoverNote !== undefined
@@ -331,10 +391,13 @@ export function parseInviteLinkString(rawInput: string): ParsedInviteLink {
     const fallbackName = params.get('name')?.trim() || undefined;
     const rawRole = params.get('role');
     const fallbackRole: MemberRole | undefined =
-      rawRole === 'admin' || rawRole === 'collaborator' ? rawRole : undefined;
+      rawRole === 'admin' || rawRole === 'collaborator' || rawRole === 'viewer'
+        ? rawRole
+        : undefined;
     const rawDays = params.get('days');
+    const parsedDaysNum = rawDays ? Number(rawDays) : NaN;
     const fallbackDays: ViewDaysLimit =
-      rawDays === '7' ? 7 : rawDays === '30' ? 30 : null;
+      Number.isFinite(parsedDaysNum) && parsedDaysNum > 0 ? Math.round(parsedDaysNum) : null;
 
     const session: InviteSession | null =
       memberId && accessKey
@@ -515,6 +578,10 @@ export function useBabyStore(options?: {
     return safeReadJson<InviteSession | null>(STORAGE_KEYS.INVITE_SESSION, null);
   });
 
+  const [cloudMember, setCloudMemberState] = useState<FamilyMember | null>(() =>
+    safeReadJson<FamilyMember | null>(STORAGE_KEYS.CLOUD_MEMBER, null)
+  );
+
   const [activeBabyId, setActiveBabyIdState] = useState<string>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEYS.ACTIVE_BABY_ID);
@@ -598,61 +665,92 @@ export function useBabyStore(options?: {
     };
   }, [data.customQuickTags]);
 
-  // Resolve invite session permissions against current member registry
+  // Resolve active member permissions from inviteSession, matching syncKey in members, or cloudMember from GAS doGet
   const resolvedInvite = useMemo(() => {
-    if (!inviteSession) {
-      return {
-        isInviteMode: false,
-        member: null as FamilyMember | null,
-        isDisabled: false,
-        role: 'admin' as MemberRole,
-        viewDaysLimit: null as ViewDaysLimit,
-        effectiveName: caregiver,
-      };
-    }
+    const cleanSyncKey = syncKey.trim();
+    const matchedCloudMember =
+      cloudMember && (!cleanSyncKey || cloudMember.token === cleanSyncKey) ? cloudMember : null;
 
-    const matched = members.find((m) => m.id === inviteSession.memberId);
-    if (matched) {
-      const tokenValid = matched.token === inviteSession.token;
-      const disabled = !tokenValid || matched.status === 'disabled';
-      return {
-        isInviteMode: true,
-        member: matched,
-        isDisabled: disabled,
-        role: matched.role,
-        viewDaysLimit: matched.role === 'admin' ? null : matched.viewDaysLimit,
-        effectiveName: matched.name,
-      };
-    }
+    if (inviteSession) {
+      const matched =
+        members.find((m) => m.id === inviteSession.memberId) ||
+        members.find((m) => m.token === inviteSession.token) ||
+        (matchedCloudMember && matchedCloudMember.token === inviteSession.token
+          ? matchedCloudMember
+          : null);
 
-    // If URL invite opened on a device that hasn't synced the member list yet (no cloud URL),
-    // treat as disabled if members exist locally and member was deleted, unless fallbackName was passed
-    const hasLocalMembers = members.length > 0 && !isValidGasUrl(gasUrl);
-    if (hasLocalMembers && !inviteSession.fallbackName) {
+      if (matched) {
+        const tokenValid = matched.token === inviteSession.token;
+        const disabled = !tokenValid || matched.status === 'disabled';
+        return {
+          isInviteMode: true,
+          member: matched,
+          isDisabled: disabled,
+          role: matched.role,
+          viewDaysLimit: matched.role === 'admin' ? null : matched.viewDaysLimit,
+          effectiveName: matched.name,
+        };
+      }
+
+      const hasLocalMembers = members.length > 0 && !isValidGasUrl(gasUrl);
+      if (hasLocalMembers && !inviteSession.fallbackName) {
+        return {
+          isInviteMode: true,
+          member: null,
+          isDisabled: true,
+          role: 'viewer' as MemberRole,
+          viewDaysLimit: 7 as ViewDaysLimit,
+          effectiveName: '受邀成員',
+        };
+      }
+
+      const fallbackRole = inviteSession.fallbackRole || 'viewer';
       return {
         isInviteMode: true,
         member: null,
-        isDisabled: true,
-        role: 'collaborator' as MemberRole,
-        viewDaysLimit: 7 as ViewDaysLimit,
-        effectiveName: '受邀成員',
+        isDisabled: false,
+        role: fallbackRole,
+        viewDaysLimit:
+          fallbackRole === 'admin'
+            ? null
+            : inviteSession.fallbackDays !== undefined
+              ? inviteSession.fallbackDays
+              : null,
+        effectiveName: inviteSession.fallbackName || '受邀成員',
       };
     }
 
-    const fallbackRole = inviteSession.fallbackRole || 'collaborator';
+    // Even without URL inviteSession, detect member role/identity when bound to cloud with a specific token
+    if (isValidGasUrl(gasUrl) && cleanSyncKey) {
+      const matchedByKey =
+        members.find((m) => m.token === cleanSyncKey) || matchedCloudMember;
+      if (matchedByKey) {
+        return {
+          isInviteMode: false,
+          member: matchedByKey,
+          isDisabled: matchedByKey.status === 'disabled',
+          role: matchedByKey.role,
+          viewDaysLimit: matchedByKey.role === 'admin' ? null : matchedByKey.viewDaysLimit,
+          effectiveName: matchedByKey.role === 'admin' ? caregiver : matchedByKey.name,
+        };
+      }
+    }
+
     return {
-      isInviteMode: true,
-      member: null,
+      isInviteMode: false,
+      member: null as FamilyMember | null,
       isDisabled: false,
-      role: fallbackRole,
-      viewDaysLimit: fallbackRole === 'admin' ? null : inviteSession.fallbackDays ?? 7,
-      effectiveName: inviteSession.fallbackName || '受邀成員',
+      role: 'admin' as MemberRole,
+      viewDaysLimit: null as ViewDaysLimit,
+      effectiveName: caregiver,
     };
-  }, [inviteSession, members, caregiver, gasUrl]);
+  }, [inviteSession, members, caregiver, gasUrl, syncKey, cloudMember]);
 
   const effectiveCaregiver = resolvedInvite.effectiveName;
   const currentRole: MemberRole = resolvedInvite.role;
   const viewDaysLimit: ViewDaysLimit = resolvedInvite.viewDaysLimit;
+  const currentRoleRef = useRef<MemberRole>(currentRole);
+  currentRoleRef.current = currentRole;
 
   const minAllowedDateKey = useMemo(() => {
     if (viewDaysLimit === null) return null;
@@ -917,6 +1015,31 @@ export function useBabyStore(options?: {
           return { ok: true, message: '偵測到本機正在編輯或有較新變更，已保留目前畫面' };
         }
 
+        // Persist verified member identity returned by GAS doGet (crucial for viewer/collaborator devices)
+        let normalizedCloudMember: FamilyMember | null = null;
+        if (json.member && typeof json.member === 'object') {
+          normalizedCloudMember = normalizeMemberRecord(json.member as Partial<FamilyMember>, 0);
+          setCloudMemberState(normalizedCloudMember);
+          try {
+            localStorage.setItem(STORAGE_KEYS.CLOUD_MEMBER, JSON.stringify(normalizedCloudMember));
+          } catch {
+            // ignore
+          }
+        }
+
+        const rawPulledMembers =
+          Array.isArray(json.data?.members) && json.data.members.length > 0
+            ? (json.data.members as Partial<FamilyMember>[])
+            : Array.isArray(json.members) && json.members.length > 0
+              ? (json.members as Partial<FamilyMember>[])
+              : null;
+
+        const pulledSheetMembers: FamilyMember[] | null = rawPulledMembers
+          ? rawPulledMembers.map((m, i) => normalizeMemberRecord(m, i))
+          : normalizedCloudMember && normalizedCloudMember.role !== 'admin'
+            ? [normalizedCloudMember]
+            : null;
+
         // Auto-archive & purge any local Demo Mode data the moment cloud connection succeeds!
         const hadLocalDemo = isDemoPayload(dataRef.current);
         if (hadLocalDemo) {
@@ -937,6 +1060,7 @@ export function useBabyStore(options?: {
         if (json.data && json.data.profile && Array.isArray(json.data.logs)) {
           let cloudData = normalizePayload({
             ...(json.data as SyncPayload),
+            ...(pulledSheetMembers ? { members: pulledSheetMembers } : {}),
             isDemoData: false,
           });
 
@@ -997,8 +1121,11 @@ export function useBabyStore(options?: {
           };
         } else {
           // Brand-new / empty Google Sheet: NEVER push Demo Mode fake data!
-          // Always initialize a spotless empty production payload (logs: [])
-          const cleanEmpty = normalizePayload(createEmptyCloudPayload());
+          // Always initialize a spotless empty production payload (logs: []) preserving Members tab if present
+          const cleanEmpty = normalizePayload({
+            ...createEmptyCloudPayload(),
+            ...(pulledSheetMembers ? { members: pulledSheetMembers } : {}),
+          });
           setData(cleanEmpty);
           onCloudPullDataRef.current?.([], { isReset: true });
           persistData(cleanEmpty);
@@ -1013,7 +1140,9 @@ export function useBabyStore(options?: {
           setLastSyncedAt(new Date().toISOString());
           setSyncError(null);
 
-          if (!silent) {
+          const isViewerFromCloud =
+            json.member && (json.member as Partial<FamilyMember>).role === 'viewer';
+          if (!silent && !isViewerFromCloud) {
             initEmptyPayloadAfterUnlock = cleanEmpty;
           }
           return {
@@ -1074,14 +1203,15 @@ export function useBabyStore(options?: {
     }
   }, [isOnline, offlineQueue.length, pushSnapshotToCloud]);
 
-  // Foreground-only 20s Auto-Polling (pauses completely when hidden/locked) & Wake-Up (visibilitychange / focus) Silent Sync
+  // Role-Tiered Foreground Auto-Polling (admin/collaborator: 25s, viewer: 180s) + visibilitychange sleep/wake
   useEffect(() => {
     if (!isValidGasUrl(gasUrl) || !isOnline) return;
 
+    const pollIntervalMs = currentRole === 'viewer' ? 180_000 : 25_000;
     let intervalId: number | null = null;
 
     const triggerBackgroundSync = (bypassCooldown: boolean) => {
-      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      if (typeof document !== 'undefined' && document.hidden) return;
       if (!navigator.onLine || !isValidGasUrl(gasUrlRef.current)) return;
       if (isSyncingRef.current) return;
       if (pauseBackgroundSyncRef.current) return;
@@ -1090,8 +1220,8 @@ export function useBabyStore(options?: {
       if (!bypassCooldown && now - lastBackgroundPullAtRef.current < 2500) return;
       lastBackgroundPullAtRef.current = now;
 
-      // Priority: flush offline pending queue first so un-uploaded local records are never overwritten
-      if (offlineQueueRef.current.length > 0) {
+      // Priority: flush offline pending queue first (never for viewer) so un-uploaded local records are never overwritten
+      if (currentRoleRef.current !== 'viewer' && offlineQueueRef.current.length > 0) {
         void pushSnapshotToCloud(dataRef.current);
       } else {
         void pullFromCloud(undefined, undefined, { silent: true });
@@ -1106,27 +1236,29 @@ export function useBabyStore(options?: {
     };
 
     const startPolling = () => {
-      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      if (typeof document !== 'undefined' && document.hidden) return;
       if (!navigator.onLine) return;
       stopPolling();
       intervalId = window.setInterval(() => {
         triggerBackgroundSync(true);
-      }, 20_000);
+      }, pollIntervalMs);
     };
 
     startPolling();
 
     const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible') {
+      if (document.hidden) {
+        // Screen locked or switched to background -> immediately stop interval to conserve GAS quota & battery
+        stopPolling();
+      } else {
+        // Returned to foreground -> immediately pull once for latest photos/logs, then resume tiered interval
         triggerBackgroundSync(false);
         startPolling();
-      } else {
-        // Screen locked or switched to another app -> pause timer completely to save battery & API quota
-        stopPolling();
       }
     };
 
     const handleFocus = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       triggerBackgroundSync(false);
       if (intervalId === null) {
         startPolling();
@@ -1141,10 +1273,12 @@ export function useBabyStore(options?: {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('focus', handleFocus);
     };
-  }, [gasUrl, isOnline, pullFromCloud, pushSnapshotToCloud]);
+  }, [gasUrl, isOnline, currentRole, pullFromCloud, pushSnapshotToCloud]);
 
   const commitMutation = useCallback(
     (updater: (prev: SyncPayload) => SyncPayload) => {
+      // Strict read-only guard for viewer role: never mutate state or push POST requests
+      if (currentRoleRef.current === 'viewer') return;
       mutationEpochRef.current += 1;
       const inCloud = isValidGasUrl(gasUrlRef.current);
       const next: SyncPayload = {
@@ -1521,7 +1655,7 @@ export function useBabyStore(options?: {
       params.set('memberId', member.id);
       params.set('name', member.name);
       params.set('role', member.role);
-      if (member.role === 'collaborator' && member.viewDaysLimit !== null) {
+      if (member.role !== 'admin' && member.viewDaysLimit !== null) {
         params.set('days', String(member.viewDaysLimit));
       }
       return `${base}?${params.toString()}`;
@@ -1599,6 +1733,12 @@ export function useBabyStore(options?: {
       }
       if (!isValidGasUrl(trimmed)) {
         persistQueue([]);
+        setCloudMemberState(null);
+        try {
+          localStorage.removeItem(STORAGE_KEYS.CLOUD_MEMBER);
+        } catch {
+          // ignore
+        }
         setSyncStatus('demo');
         setSyncError(null);
       }
@@ -1610,8 +1750,10 @@ export function useBabyStore(options?: {
     const trimmed = key.trim();
     setSyncKeyState(trimmed);
     syncKeyRef.current = trimmed;
+    setCloudMemberState(null);
     try {
       localStorage.setItem(STORAGE_KEYS.SYNC_KEY, trimmed);
+      localStorage.removeItem(STORAGE_KEYS.CLOUD_MEMBER);
     } catch {
       // ignore
     }
@@ -1641,6 +1783,7 @@ export function useBabyStore(options?: {
   }, []);
 
   const startSleepTimer = useCallback(() => {
+    if (currentRoleRef.current === 'viewer') return;
     const session: ActiveSleepSession = {
       babyId: activeBaby.id,
       startTime: new Date().toISOString(),
@@ -1656,6 +1799,7 @@ export function useBabyStore(options?: {
 
   const stopSleepTimer = useCallback(
     (note?: string) => {
+      if (currentRoleRef.current === 'viewer') return null;
       if (!activeSleep) return null;
       const end = new Date();
       const start = new Date(activeSleep.startTime);
@@ -1684,6 +1828,7 @@ export function useBabyStore(options?: {
   );
 
   const cancelSleepTimer = useCallback(() => {
+    if (currentRoleRef.current === 'viewer') return;
     setActiveSleepState(null);
     try {
       localStorage.removeItem(STORAGE_KEYS.ACTIVE_SLEEP);

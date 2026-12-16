@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Baby,
   Bell,
@@ -31,10 +31,16 @@ import {
   Trash2,
   Unlink,
   UserCheck,
+  UserPlus,
+  Users,
 } from 'lucide-react';
 import { GAS_BACKEND_CODE } from '../data/gasTemplate';
 import { getDayThemeById, getNightThemeById } from '../data/themes';
-import { isValidGasUrl, parseInviteLinkString } from '../hooks/useBabyStore';
+import {
+  generateMemberToken,
+  isValidGasUrl,
+  parseInviteLinkString,
+} from '../hooks/useBabyStore';
 import {
   BabyProfile,
   CollabNotifySettings,
@@ -83,9 +89,12 @@ interface FamilySyncTabProps {
   onOpenAddBaby: () => void;
   onOpenAddMember: () => void;
   onEditMember: (member: FamilyMember) => void;
+  onUpsertMember: (member: FamilyMember, toastMsg?: string) => void;
   onToggleMemberStatus: (memberId: string) => void;
   onDeleteMember: (memberId: string) => void;
+  onBuildInviteUrl: (member: FamilyMember) => string;
   onCopyInviteLink: (member: FamilyMember) => void;
+  onCopyMemberToken: (member: FamilyMember) => void;
   onPreviewMember: (member: FamilyMember) => void;
   onApplyInviteSession: (session: InviteSession) => void;
   onExitInviteSession: () => void;
@@ -122,166 +131,375 @@ interface FamilySyncTabProps {
 
 const DEFAULT_CAREGIVERS = ['媽媽', '爸爸', '保母', '家人'];
 
-interface SwipeableMemberCardProps {
+const ROLE_BADGE_META: Record<
+  MemberRole,
+  { label: string; badgeClass: string; desc: string }
+> = {
+  admin: {
+    label: '管理員',
+    badgeClass:
+      'bg-[#C89D4A]/18 dark:bg-[#DFB664]/22 text-[#8C651C] dark:text-[#F2D28E] border-[#C89D4A]/35',
+    desc: '可記錄＋管理成員',
+  },
+  collaborator: {
+    label: '可記錄',
+    badgeClass:
+      'bg-[#E09F67]/18 dark:bg-[#D89D6A]/22 text-[#A25C22] dark:text-[#F2C397] border-[#E09F67]/35',
+    desc: '協作者（可新增與編輯日誌）',
+  },
+  viewer: {
+    label: '僅檢視',
+    badgeClass:
+      'bg-[#6D8EA0]/16 dark:bg-[#80A2B5]/22 text-[#45687A] dark:text-[#B4D1E2] border-[#6D8EA0]/35',
+    desc: '僅可瀏覽動態與相簿',
+  },
+};
+
+interface AccordionMemberRowProps {
   member: FamilyMember;
-  copiedId: string | null;
-  onCopyInviteLink: (member: FamilyMember) => void;
+  babyName: string;
+  isExpanded: boolean;
+  copiedLinkId: string | null;
+  copiedTokenId: string | null;
+  inviteUrl: string;
+  onToggleExpand: () => void;
+  onUpdateMember: (next: FamilyMember, toastMsg?: string) => void;
   onToggleStatus: (memberId: string) => void;
-  onEdit: (member: FamilyMember) => void;
   onDelete: (memberId: string) => void;
+  onCopyInviteLink: (member: FamilyMember) => void;
+  onCopyToken: (member: FamilyMember) => void;
   onPreview: (member: FamilyMember) => void;
 }
 
-const SwipeableMemberCard: React.FC<SwipeableMemberCardProps> = ({
+const AccordionMemberRow: React.FC<AccordionMemberRowProps> = ({
   member,
-  copiedId,
-  onCopyInviteLink,
+  babyName,
+  isExpanded,
+  copiedLinkId,
+  copiedTokenId,
+  inviteUrl,
+  onToggleExpand,
+  onUpdateMember,
   onToggleStatus,
-  onEdit,
   onDelete,
+  onCopyInviteLink,
+  onCopyToken,
   onPreview,
 }) => {
-  const [offsetX, setOffsetX] = useState(0);
-  const startXRef = useRef<number | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [customDaysDraft, setCustomDaysDraft] = useState<string>(() =>
+    member.viewDaysLimit !== null && member.viewDaysLimit !== 7 && member.viewDaysLimit !== 30
+      ? String(member.viewDaysLimit)
+      : ''
+  );
+
+  useEffect(() => {
+    setCustomDaysDraft(
+      member.viewDaysLimit !== null && member.viewDaysLimit !== 7 && member.viewDaysLimit !== 30
+        ? String(member.viewDaysLimit)
+        : ''
+    );
+  }, [member.viewDaysLimit]);
+
+  useEffect(() => {
+    if (!isExpanded) setConfirmDelete(false);
+  }, [isExpanded]);
+
   const isDisabled = member.status === 'disabled';
-  const isCopied = copiedId === member.id;
+  const roleMeta = ROLE_BADGE_META[member.role] || ROLE_BADGE_META.viewer;
+  const isLinkCopied = copiedLinkId === member.id;
+  const isTokenCopied = copiedTokenId === member.id;
 
-  const daysLabel =
-    member.role === 'admin' || member.viewDaysLimit === null
-      ? '不限天數'
-      : `僅看最近 ${member.viewDaysLimit} 天`;
+  const lineInviteText =
+    member.role === 'viewer'
+      ? `嗨${member.name}！點開這個專屬連結就能隨時看「${babyName}」的最新照片與成長動態（免註冊，打開就能看）👇\n${inviteUrl}`
+      : `嗨${member.name}！這是「${babyName}」成長日誌的專屬協作邀請連結，點開免設定就能一起記錄與同步👇\n${inviteUrl}`;
+  const lineInviteHref = `https://line.me/R/msg/text/?${encodeURIComponent(lineInviteText)}`;
 
-  const handleTouchStart = (e: React.TouchEvent) => {
-    startXRef.current = e.touches[0].clientX;
+  const handleRoleSwitch = (nextRole: MemberRole) => {
+    if (nextRole === member.role) return;
+    const nextLabel = ROLE_BADGE_META[nextRole].label;
+    onUpdateMember(
+      {
+        ...member,
+        role: nextRole,
+        viewDaysLimit: nextRole === 'admin' ? null : member.viewDaysLimit,
+      },
+      `已將「${member.name}」權限改為「${nextLabel}」並同步`
+    );
   };
 
-  const handleTouchMove = (e: React.TouchEvent) => {
-    if (startXRef.current === null) return;
-    const dx = e.touches[0].clientX - startXRef.current;
-    if (dx < 0) {
-      setOffsetX(Math.max(-88, dx));
-    } else if (offsetX < 0) {
-      setOffsetX(Math.min(0, offsetX + dx));
+  const handleSetDays = (days: ViewDaysLimit) => {
+    if (member.role === 'admin') return;
+    if (days === null || days === 7 || days === 30) {
+      setCustomDaysDraft('');
     }
+    onUpdateMember(
+      { ...member, viewDaysLimit: days },
+      days === null
+        ? `已將「${member.name}」可看天數設為「不限」`
+        : `已將「${member.name}」可看天數設為最近 ${days} 天`
+    );
   };
 
-  const handleTouchEnd = () => {
-    startXRef.current = null;
-    setOffsetX((curr) => (curr < -42 ? -80 : 0));
+  const handleApplyCustomDays = () => {
+    const trimmed = customDaysDraft.trim();
+    if (!trimmed) {
+      handleSetDays(null);
+      return;
+    }
+    const parsed = Math.round(Number(trimmed));
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      setCustomDaysDraft('');
+      return;
+    }
+    const clamped = Math.min(3650, Math.max(1, parsed));
+    setCustomDaysDraft(String(clamped));
+    handleSetDays(clamped);
   };
 
   return (
-    <div className="relative overflow-hidden rounded-2xl border border-theme-border bg-[#D68C7C]">
-      {/* Revealed swipe-left delete action */}
+    <div
+      className={`rounded-2xl border transition-colors overflow-hidden ${
+        isExpanded
+          ? 'bg-theme-bg border-theme-accent/50 shadow-xs'
+          : 'bg-theme-bg/70 border-theme-border'
+      } ${isDisabled ? 'opacity-75' : ''}`}
+    >
+      {/* Collapsed Compact Single-Line Header */}
       <button
         type="button"
-        onClick={() => onDelete(member.id)}
-        aria-label={`刪除成員 ${member.name}`}
-        className="absolute inset-y-0 right-0 w-20 bg-[#C96B59] text-white flex flex-col items-center justify-center gap-1 text-[11px] font-semibold"
+        aria-expanded={isExpanded}
+        onClick={onToggleExpand}
+        className="w-full min-h-[48px] px-3.5 py-2.5 flex items-center justify-between gap-2.5 text-left hover:bg-theme-hover/50 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-theme-accent"
       >
-        <Trash2 className="w-4 h-4" />
-        <span>刪除成員</span>
+        <div className="flex items-center gap-2 min-w-0 flex-1">
+          <span className="text-sm font-bold text-theme-text truncate">
+            {member.name}
+          </span>
+          {isDisabled && (
+            <span className="px-1.5 py-0.5 rounded-md bg-[#D68C7C]/18 text-[#B85745] dark:text-[#F0A595] text-[10px] font-semibold shrink-0">
+              已停用
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {member.role !== 'admin' && member.viewDaysLimit !== null && (
+            <span className="text-[10.5px] font-num text-theme-muted hidden sm:inline">
+              {member.viewDaysLimit}天
+            </span>
+          )}
+          <span
+            className={`px-2.5 py-0.5 rounded-full border text-[11px] font-semibold whitespace-nowrap ${roleMeta.badgeClass}`}
+          >
+            {roleMeta.label}
+          </span>
+          {isExpanded ? (
+            <ChevronUp className="w-4 h-4 text-theme-muted" />
+          ) : (
+            <ChevronDown className="w-4 h-4 text-theme-muted" />
+          )}
+        </div>
       </button>
 
-      {/* Foreground card */}
-      <div
-        onTouchStart={handleTouchStart}
-        onTouchMove={handleTouchMove}
-        onTouchEnd={handleTouchEnd}
-        style={{ transform: `translateX(${offsetX}px)` }}
-        className={`relative p-3.5 bg-theme-bg transition-transform duration-150 space-y-2.5 ${
-          isDisabled ? 'opacity-75' : ''
-        }`}
-      >
-        <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-sm font-bold text-theme-text">
-                {member.name}
-              </span>
-              <span
-                className={`text-[11px] font-semibold inline-flex items-center gap-1 ${
-                  member.role === 'admin'
-                    ? 'text-theme-accent-strong'
-                    : 'text-[#C27D42] dark:text-[#E0A976]'
-                }`}
+      {/* Expanded Inline Detail Panel */}
+      {isExpanded && (
+        <div className="px-3.5 pb-3.5 pt-2.5 border-t border-theme-border/80 space-y-3 bg-theme-card/60">
+          {/* 1. Exclusive Token + Copy Key + LINE Invite */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold text-theme-muted">專屬連線金鑰</span>
+              <button
+                type="button"
+                onClick={() => onCopyToken(member)}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-theme-bg border border-theme-border text-[11px] font-semibold text-theme-text hover:bg-theme-hover active:scale-95 transition-transform"
               >
-                {member.role === 'admin' ? (
-                  <ShieldCheck className="w-3.5 h-3.5" />
+                {isTokenCopied ? (
+                  <>
+                    <Check className="w-3 h-3 text-theme-accent" />
+                    <span className="text-theme-accent-strong">已複製金鑰</span>
+                  </>
                 ) : (
-                  <Shield className="w-3.5 h-3.5" />
+                  <>
+                    <Copy className="w-3 h-3 text-theme-muted" />
+                    <span>複製金鑰</span>
+                  </>
                 )}
-                <span>{member.role === 'admin' ? '管理員' : '協作者'}</span>
-              </span>
-              <span className="text-[11px] font-semibold">
-                {isDisabled ? '🔴 停用' : '🟢 啟用中'}
-              </span>
+              </button>
+            </div>
+            <div className="px-3 py-2 rounded-xl bg-theme-bg border border-theme-border font-mono text-xs text-theme-text select-all break-all">
+              {member.token}
             </div>
 
-            <div className="flex items-center gap-2 text-[11px] text-theme-muted mt-1 flex-wrap">
-              <span className="inline-flex items-center gap-1">
-                <CalendarDays className="w-3 h-3 text-[#6D8EA0]" />
-                <span>{daysLabel}</span>
-              </span>
-              {member.adminNote && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="truncate">{member.adminNote}</span>
-                </>
-              )}
+            <div className="grid grid-cols-2 gap-2 pt-0.5">
+              <a
+                href={lineInviteHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="min-h-[38px] px-2.5 rounded-xl bg-[#06C755] hover:bg-[#05B34C] text-white text-xs font-bold flex items-center justify-center gap-1.5 active:scale-[0.98] transition-transform whitespace-nowrap"
+              >
+                <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                <span>傳 LINE 邀請給他</span>
+              </a>
+
+              <button
+                type="button"
+                onClick={() => onCopyInviteLink(member)}
+                className="min-h-[38px] px-2.5 rounded-xl bg-theme-accent text-white text-xs font-semibold flex items-center justify-center gap-1.5 active:scale-[0.98] transition-transform whitespace-nowrap"
+              >
+                {isLinkCopied ? (
+                  <>
+                    <Check className="w-3.5 h-3.5" />
+                    <span>已複製連結</span>
+                  </>
+                ) : (
+                  <>
+                    <Link2 className="w-3.5 h-3.5" />
+                    <span>複製邀請連結</span>
+                  </>
+                )}
+              </button>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => onEdit(member)}
-            aria-label={`編輯 ${member.name}`}
-            className="w-9 h-9 rounded-xl bg-theme-card border border-theme-border text-theme-muted flex items-center justify-center shrink-0"
-          >
-            <Pencil className="w-3.5 h-3.5" />
-          </button>
+          {/* 2. Role Switcher (viewer <-> collaborator, admin shown if admin) */}
+          <div className="space-y-1.5">
+            <div className="text-[11px] font-semibold text-theme-muted">權限角色切換</div>
+            <div className={`grid gap-1.5 ${member.role === 'admin' ? 'grid-cols-3' : 'grid-cols-2'}`}>
+              {(
+                member.role === 'admin'
+                  ? (['admin', 'collaborator', 'viewer'] as MemberRole[])
+                  : (['viewer', 'collaborator'] as MemberRole[])
+              ).map((r) => {
+                const active = member.role === r;
+                return (
+                  <button
+                    key={r}
+                    type="button"
+                    onClick={() => handleRoleSwitch(r)}
+                    className={`min-h-[36px] px-2 rounded-xl text-xs font-semibold border transition-colors whitespace-nowrap ${
+                      active
+                        ? 'bg-theme-accent text-white border-transparent'
+                        : 'bg-theme-bg border-theme-border text-theme-muted hover:text-theme-text'
+                    }`}
+                  >
+                    {ROLE_BADGE_META[r].label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 3. View Days Limit */}
+          {member.role !== 'admin' && (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] font-semibold text-theme-muted">
+                <span>可查看天數限制</span>
+                <span className="font-num text-theme-text">
+                  {member.viewDaysLimit === null ? '目前：不限' : `目前：最近 ${member.viewDaysLimit} 天`}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {(
+                  [
+                    { val: null as ViewDaysLimit, label: '不限' },
+                    { val: 7 as ViewDaysLimit, label: '7 天' },
+                    { val: 30 as ViewDaysLimit, label: '30 天' },
+                  ]
+                ).map((opt) => (
+                  <button
+                    key={String(opt.val)}
+                    type="button"
+                    onClick={() => handleSetDays(opt.val)}
+                    className={`min-h-[34px] px-2.5 rounded-lg text-xs font-semibold border transition-colors ${
+                      member.viewDaysLimit === opt.val
+                        ? 'bg-[#6D8EA0]/18 border-[#6D8EA0] text-theme-text'
+                        : 'bg-theme-bg border-theme-border text-theme-muted'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+
+                <div className="flex items-center gap-1 ml-auto">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={customDaysDraft}
+                    onChange={(e) => setCustomDaysDraft(e.target.value.replace(/[^0-9]/g, ''))}
+                    onBlur={handleApplyCustomDays}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleApplyCustomDays();
+                      }
+                    }}
+                    placeholder="自訂天數"
+                    aria-label={`${member.name} 自訂可看天數`}
+                    className="w-20 min-h-[34px] px-2 rounded-lg bg-theme-bg border border-theme-border text-xs font-num text-theme-text text-center"
+                  />
+                  <span className="text-[11px] text-theme-muted">天</span>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 4. Preview / Disable / Delete Actions */}
+          <div className="pt-1 border-t border-theme-border/60 flex items-center justify-between gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={() => onPreview(member)}
+              className="min-h-[34px] px-2.5 rounded-lg bg-theme-bg border border-theme-border text-xs font-medium text-theme-muted hover:text-theme-text inline-flex items-center gap-1 whitespace-nowrap"
+            >
+              <Eye className="w-3.5 h-3.5" />
+              <span>預覽視角</span>
+            </button>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => onToggleStatus(member.id)}
+                className={`min-h-[34px] px-2.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap ${
+                  isDisabled
+                    ? 'bg-[#6B9080]/15 border-theme-accent/40 text-theme-accent-strong'
+                    : 'bg-theme-bg border-theme-border text-[#B85745] dark:text-[#F0A595]'
+                }`}
+              >
+                {isDisabled ? '重新啟用' : '停用'}
+              </button>
+
+              {!confirmDelete ? (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDelete(true)}
+                  className="min-h-[34px] px-2.5 rounded-lg bg-theme-bg border border-[#D68C7C]/40 text-[#B85745] dark:text-[#F0A595] text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>刪除</span>
+                </button>
+              ) : (
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDelete(false)}
+                    className="min-h-[34px] px-2 rounded-lg bg-theme-bg border border-theme-border text-xs text-theme-muted"
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onDelete(member.id)}
+                    className="min-h-[34px] px-2.5 rounded-lg bg-[#D68C7C] text-white text-xs font-bold whitespace-nowrap"
+                  >
+                    確認刪除
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
         </div>
-
-        {/* Action row */}
-        <div className="flex items-center gap-1.5 pt-0.5">
-          <button
-            type="button"
-            onClick={() => onCopyInviteLink(member)}
-            className="flex-1 min-h-[38px] px-2.5 rounded-xl bg-theme-accent text-white text-xs font-semibold flex items-center justify-center gap-1.5 active:scale-[0.98] transition-transform whitespace-nowrap"
-          >
-            {isCopied ? (
-              <>
-                <Check className="w-3.5 h-3.5 text-[#A5D6C0]" />
-                <span>已複製連結</span>
-              </>
-            ) : (
-              <span>📲 複製邀請連結</span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onToggleStatus(member.id)}
-            className={`min-h-[38px] px-2.5 rounded-xl text-xs font-semibold border transition-colors whitespace-nowrap ${
-              isDisabled
-                ? 'bg-[#6B9080]/15 border-theme-accent/40 text-theme-accent-strong'
-                : 'bg-theme-card border-theme-border text-[#B85745] dark:text-[#F0A595]'
-            }`}
-          >
-            {isDisabled ? '啟用' : '停用'}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onPreview(member)}
-            title={`模擬以「${member.name}」的邀請連結開啟畫面`}
-            className="min-h-[38px] px-2.5 rounded-xl bg-theme-card border border-theme-border text-theme-muted text-xs font-medium flex items-center gap-1 whitespace-nowrap"
-          >
-            <Eye className="w-3.5 h-3.5" />
-            <span>預覽</span>
-          </button>
-        </div>
-      </div>
+      )}
     </div>
   );
 };
@@ -313,11 +531,12 @@ export const FamilySyncTab: React.FC<FamilySyncTabProps> = ({
   onRequestNotifPermission,
   onOpenEditBaby,
   onOpenAddBaby,
-  onOpenAddMember,
-  onEditMember,
+  onUpsertMember,
   onToggleMemberStatus,
   onDeleteMember,
+  onBuildInviteUrl,
   onCopyInviteLink,
+  onCopyMemberToken,
   onPreviewMember,
   onApplyInviteSession,
   onExitInviteSession,
@@ -363,6 +582,12 @@ export const FamilySyncTab: React.FC<FamilySyncTabProps> = ({
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedShare, setCopiedShare] = useState(false);
   const [copiedMemberId, setCopiedMemberId] = useState<string | null>(null);
+  const [copiedTokenId, setCopiedTokenId] = useState<string | null>(null);
+  const [memberAccordionOpen, setMemberAccordionOpen] = useState(false);
+  const [expandedMemberId, setExpandedMemberId] = useState<string | null>(null);
+  const [showAddCustomMember, setShowAddCustomMember] = useState(false);
+  const [newMemberName, setNewMemberName] = useState('');
+  const [newMemberRole, setNewMemberRole] = useState<'viewer' | 'collaborator'>('viewer');
   const [showCodePreview, setShowCodePreview] = useState(false);
   const [themePanelExpanded, setThemePanelExpanded] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
@@ -383,6 +608,7 @@ export const FamilySyncTab: React.FC<FamilySyncTabProps> = ({
   }, [geminiApiKey]);
 
   const isAdmin = currentRole === 'admin';
+  const isViewer = currentRole === 'viewer';
   const age = calculateBabyAge(profile.birthDate);
   const allCaregivers = [...DEFAULT_CAREGIVERS, ...customCaregivers];
   const supplements = profile.dailySupplements || ['寶乖亞 D3 益生菌'];
@@ -521,27 +747,20 @@ export const FamilySyncTab: React.FC<FamilySyncTabProps> = ({
     window.setTimeout(() => setCopiedCode(false), 2500);
   };
 
-  const handleCopyDemoShare = async () => {
-    const cleanUrl =
-      typeof window !== 'undefined'
-        ? `${window.location.origin}${window.location.pathname}`
-        : '';
-    const shareText = [
-      '🍼 推薦一個超好用的免費「寶寶成長日誌（Nordic Baby Log）」給各位新手爸媽！',
-      '✨ 免註冊點開即可直接體驗：',
-      '・單手秒記喝奶（含混餵）、尿布、睡眠、體溫與每日保健品打卡',
-      '・自動預估下一餐時間＆提前泡奶提醒、深夜護眼模式',
-      '・內建 WHO 女寶/男寶生長曲線、24 小時作息分析與 AI 語音拆單',
-      '・支援各自綁定自家 Google 試算表，夫妻與保母即時同步！',
-      '',
-      `👉 立即體驗：${cleanUrl}`,
-    ].join('\n');
+  const FRIEND_SHARE_TEXT = [
+    '分享一個我們現在每天都在用的免費「寶寶成長日誌」🍼',
+    '不用註冊點開就能用，半夜單手就能記喝奶、尿布跟睡覺，還會自動算下一餐時間提醒泡奶。綁定自家 Google 試算表就能夫妻即時同步，資料存在自己雲端很安心，推薦給有需要的爸媽 👇',
+    'https://baby.rafulab.com/',
+  ].join('\n');
 
+  const friendLineShareUrl = `https://line.me/R/msg/text/?${encodeURIComponent(FRIEND_SHARE_TEXT)}`;
+
+  const handleCopyDemoShare = async () => {
     try {
-      await navigator.clipboard.writeText(shareText);
+      await navigator.clipboard.writeText(FRIEND_SHARE_TEXT);
     } catch {
       const ta = document.createElement('textarea');
-      ta.value = shareText;
+      ta.value = FRIEND_SHARE_TEXT;
       ta.style.position = 'fixed';
       ta.style.opacity = '0';
       document.body.appendChild(ta);
@@ -561,6 +780,34 @@ export const FamilySyncTab: React.FC<FamilySyncTabProps> = ({
     }, 2200);
   };
 
+  const handleCopyMemberKey = (member: FamilyMember) => {
+    onCopyMemberToken(member);
+    setCopiedTokenId(member.id);
+    window.setTimeout(() => {
+      setCopiedTokenId((curr) => (curr === member.id ? null : curr));
+    }, 2200);
+  };
+
+  const handleCreateCustomMember = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = newMemberName.trim();
+    if (!cleanName) return;
+    const created: FamilyMember = {
+      id: `mem-${Date.now()}`,
+      name: cleanName,
+      role: newMemberRole,
+      status: 'active',
+      viewDaysLimit: null,
+      token: generateMemberToken(newMemberRole, cleanName),
+      createdAt: new Date().toISOString(),
+    };
+    onUpsertMember(created, `已新增成員「${cleanName}」並產生專屬金鑰！`);
+    setNewMemberName('');
+    setNewMemberRole('viewer');
+    setShowAddCustomMember(false);
+    setExpandedMemberId(created.id);
+  };
+
   const handleAddCaregiver = (e: React.FormEvent) => {
     e.preventDefault();
     if (!customName.trim()) return;
@@ -568,32 +815,70 @@ export const FamilySyncTab: React.FC<FamilySyncTabProps> = ({
     setCustomName('');
   };
 
+  const currentRoleLabel =
+    currentRole === 'admin'
+      ? '管理員'
+      : currentRole === 'viewer'
+        ? '僅檢視親友'
+        : '協作者（可記錄）';
+
   return (
     <div className="px-4 py-4 space-y-5">
-      {/* Invite Session Identity Banner (when logged in via invite link or preview) */}
-      {isInviteMode && (
-        <section className="rounded-2xl bg-[#E09F67]/12 dark:bg-[#C68652]/18 border border-[#E09F67]/40 p-4 space-y-2.5">
+      {/* Personal Connection & Identity Card for Non-Admin (Viewer / Collaborator) or Active Invite Session */}
+      {(isInviteMode || !isAdmin) && (
+        <section
+          className={`rounded-2xl border p-4 space-y-2.5 ${
+            isViewer
+              ? 'bg-[#6D8EA0]/12 dark:bg-[#80A2B5]/16 border-[#6D8EA0]/40'
+              : 'bg-[#E09F67]/12 dark:bg-[#C68652]/18 border-[#E09F67]/40'
+          }`}
+        >
           <div className="flex items-start justify-between gap-2">
-            <div>
-              <div className="text-xs font-bold text-[#9A5D28] dark:text-[#F0C196]">
-                專屬邀請連結登入中 · 記錄人：{caregiver}
+            <div className="space-y-1 min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span
+                  className={`text-xs font-bold ${
+                    isViewer
+                      ? 'text-[#3F6376] dark:text-[#B4D1E2]'
+                      : 'text-[#9A5D28] dark:text-[#F0C196]'
+                  }`}
+                >
+                  {isViewer ? `目前身分：${caregiver}` : `目前登入身分：${caregiver}`}
+                </span>
+                <span
+                  className={`px-2 py-0.5 rounded-full border text-[10.5px] font-semibold ${ROLE_BADGE_META[currentRole].badgeClass}`}
+                >
+                  {currentRoleLabel}
+                </span>
               </div>
-              <p className="text-xs text-[#64746B] dark:text-[#C5CECA] mt-1 leading-relaxed">
-                目前角色為「<strong>{isAdmin ? '管理員' : '協作者（保母/家人）'}</strong>」，
+              <p className="text-xs text-[#64746B] dark:text-[#C5CECA] leading-relaxed">
+                {isViewer
+                  ? `可隨時瀏覽「${profile.name}」最新動態與相簿（唯讀保護中，不會誤改紀錄）。`
+                  : `可一起記錄與更新「${profile.name}」的日常日誌。`}
                 {viewDaysLimit !== null
-                  ? `可檢視最近 ${viewDaysLimit} 天內的寶寶日誌與統計。`
-                  : '可查閱所有歷史紀錄。'}
+                  ? ` 可查閱最近 ${viewDaysLimit} 天內的紀錄。`
+                  : ' 可查閱完整歷史紀錄。'}
               </p>
+              {isCloudMode && (
+                <div className="text-[11px] text-theme-muted font-num pt-0.5">
+                  連線狀態：{syncStatus === 'synced' ? '雲端已同步' : syncStatus === 'syncing' ? '同步中...' : '待同步'}
+                  {lastSyncedAt ? ` · 最後更新 ${formatTimeHM(lastSyncedAt)}` : ''}
+                  {isViewer ? ' · 前景每 3 分鐘自動刷新' : ' · 前景每 25 秒自動刷新'}
+                </div>
+              )}
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onExitInviteSession}
-            className="w-full min-h-[40px] rounded-xl bg-theme-card/90 border border-[#E09F67]/40 text-xs font-semibold text-[#9A5D28] dark:text-[#F0C196] flex items-center justify-center gap-1.5"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            <span>離開邀請連結（切回管理員檢視）</span>
-          </button>
+
+          {isInviteMode && (
+            <button
+              type="button"
+              onClick={onExitInviteSession}
+              className="w-full min-h-[40px] rounded-xl bg-theme-card/90 border border-theme-border text-xs font-semibold text-theme-text flex items-center justify-center gap-1.5"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>離開邀請連結（切回管理員檢視）</span>
+            </button>
+          )}
         </section>
       )}
 
@@ -688,47 +973,189 @@ export const FamilySyncTab: React.FC<FamilySyncTabProps> = ({
         )}
       </section>
 
-      {/* Section 2 (Admin Only): Nanny & Family Permissions Management */}
+      {/* Section 2 (Admin Only): Collapsible Accordion Collaborative Member Management + Inline Creator */}
       {isAdmin && (
-        <section className="rounded-2xl bg-theme-card border border-theme-border p-4 space-y-3.5">
-          <div className="flex items-start justify-between gap-2">
-            <div>
-              <div className="flex items-center gap-1.5 text-sm font-bold text-theme-text">
-                <KeyRound className="w-4 h-4 text-theme-accent" />
-                <span>保母與家人權限管理</span>
+        <section className="rounded-2xl bg-theme-card border border-theme-border overflow-hidden">
+          <button
+            type="button"
+            aria-expanded={memberAccordionOpen}
+            onClick={() => setMemberAccordionOpen((prev) => !prev)}
+            className="w-full p-4 text-left hover:bg-theme-hover/50 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-theme-accent"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-bold text-theme-text min-w-0">
+                <Users className="w-4 h-4 text-theme-accent shrink-0" />
+                <span className="truncate">
+                  協作成員管理（共 {members.length} 位）
+                </span>
               </div>
-              <p className="text-xs text-theme-muted mt-1 leading-relaxed">
-                為保母或長輩建立專屬邀請連結，點開免設定即可自動代入身分並限制可查閱天數。
+              <span className="inline-flex items-center gap-1 text-xs font-semibold text-theme-accent-strong whitespace-nowrap shrink-0">
+                <span>{memberAccordionOpen ? '收合' : '展開管理'}</span>
+                {memberAccordionOpen ? (
+                  <ChevronUp className="w-4 h-4" />
+                ) : (
+                  <ChevronDown className="w-4 h-4" />
+                )}
+              </span>
+            </div>
+            <p className="text-[11px] text-theme-muted mt-1.5 leading-relaxed">
+              管理員 {members.filter((m) => m.role === 'admin').length} 位 ・ 可記錄{' '}
+              {members.filter((m) => m.role === 'collaborator').length} 位 ・ 僅檢視{' '}
+              {members.filter((m) => m.role === 'viewer').length} 位｜點擊展開設定權限與傳 LINE 邀請
+            </p>
+          </button>
+
+          {memberAccordionOpen && (
+            <div className="px-4 pb-4 pt-2 border-t border-theme-border space-y-2.5">
+              <div className="space-y-2">
+                {members.map((member) => (
+                  <AccordionMemberRow
+                    key={member.id}
+                    member={member}
+                    babyName={profile.name}
+                    isExpanded={expandedMemberId === member.id}
+                    copiedLinkId={copiedMemberId}
+                    copiedTokenId={copiedTokenId}
+                    inviteUrl={onBuildInviteUrl(member)}
+                    onToggleExpand={() =>
+                      setExpandedMemberId((curr) => (curr === member.id ? null : member.id))
+                    }
+                    onUpdateMember={onUpsertMember}
+                    onToggleStatus={onToggleMemberStatus}
+                    onDelete={onDeleteMember}
+                    onCopyInviteLink={handleCopyMemberLink}
+                    onCopyToken={handleCopyMemberKey}
+                    onPreview={onPreviewMember}
+                  />
+                ))}
+              </div>
+
+              {/* Inline Custom Member Creator Card */}
+              <div className="pt-1">
+                {!showAddCustomMember ? (
+                  <button
+                    type="button"
+                    onClick={() => setShowAddCustomMember(true)}
+                    className="w-full min-h-[44px] px-4 rounded-2xl border border-dashed border-theme-accent/60 bg-theme-accent/[0.06] hover:bg-theme-accent/[0.11] text-theme-accent-strong text-xs font-bold flex items-center justify-center gap-1.5 active:scale-[0.99] transition-all"
+                  >
+                    <UserPlus className="w-4 h-4" />
+                    <span>新增自訂成員（保母、乾媽、親友等）</span>
+                  </button>
+                ) : (
+                  <form
+                    onSubmit={handleCreateCustomMember}
+                    className="rounded-2xl bg-theme-bg border border-theme-accent/45 p-3.5 space-y-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 text-xs font-bold text-theme-text">
+                        <UserPlus className="w-4 h-4 text-theme-accent" />
+                        <span>新增自訂成員</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowAddCustomMember(false);
+                          setNewMemberName('');
+                        }}
+                        className="text-xs font-semibold text-theme-muted hover:text-theme-text px-2 py-1 rounded-lg"
+                      >
+                        取消
+                      </button>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-semibold text-theme-muted mb-1">
+                        成員名稱
+                      </label>
+                      <input
+                        type="text"
+                        value={newMemberName}
+                        onChange={(e) => setNewMemberName(e.target.value)}
+                        required
+                        placeholder="例如：陳保母、乾媽、大伯"
+                        className="w-full min-h-[42px] px-3 rounded-xl bg-theme-card border border-theme-border text-sm text-theme-text placeholder:text-theme-muted"
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="text-[11px] font-semibold text-theme-muted">
+                        權限角色（預設僅檢視）
+                      </div>
+                      <div className="space-y-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setNewMemberRole('viewer')}
+                          className={`w-full p-2.5 rounded-xl border text-left flex items-start gap-2.5 transition-colors ${
+                            newMemberRole === 'viewer'
+                              ? 'bg-[#6D8EA0]/14 border-[#6D8EA0] text-theme-text'
+                              : 'bg-theme-card border-theme-border text-theme-muted'
+                          }`}
+                        >
+                          <span
+                            className={`mt-0.5 w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 ${
+                              newMemberRole === 'viewer'
+                                ? 'border-[#6D8EA0]'
+                                : 'border-theme-border'
+                            }`}
+                          >
+                            {newMemberRole === 'viewer' && (
+                              <span className="w-2 h-2 rounded-full bg-[#6D8EA0]" />
+                            )}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-theme-text">僅檢視</div>
+                            <div className="text-[11px] text-theme-muted leading-snug">
+                              只能看紀錄與照片，不能新增或刪除
+                            </div>
+                          </div>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => setNewMemberRole('collaborator')}
+                          className={`w-full p-2.5 rounded-xl border text-left flex items-start gap-2.5 transition-colors ${
+                            newMemberRole === 'collaborator'
+                              ? 'bg-[#E09F67]/14 border-[#E09F67] text-theme-text'
+                              : 'bg-theme-card border-theme-border text-theme-muted'
+                          }`}
+                        >
+                          <span
+                            className={`mt-0.5 w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 ${
+                              newMemberRole === 'collaborator'
+                                ? 'border-[#E09F67]'
+                                : 'border-theme-border'
+                            }`}
+                          >
+                            {newMemberRole === 'collaborator' && (
+                              <span className="w-2 h-2 rounded-full bg-[#E09F67]" />
+                            )}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-theme-text">可記錄</div>
+                            <div className="text-[11px] text-theme-muted leading-snug">
+                              可一起新增與編輯日誌
+                            </div>
+                          </div>
+                        </button>
+                      </div>
+                    </div>
+
+                    <button
+                      type="submit"
+                      className="w-full min-h-[42px] rounded-xl bg-theme-accent text-white text-xs font-bold flex items-center justify-center gap-1.5 active:scale-[0.98] transition-transform"
+                    >
+                      <Check className="w-4 h-4" />
+                      <span>確認新增成員</span>
+                    </button>
+                  </form>
+                )}
+              </div>
+
+              <p className="text-[11px] text-theme-muted leading-relaxed pt-0.5">
+                所有成員變更皆會立即同步寫入雲端試算表 Members 分頁；停用或刪除成員時，<strong>過往記錄與照片皆 100% 保留</strong>。
               </p>
             </div>
-            <button
-              type="button"
-              onClick={onOpenAddMember}
-              className="min-h-[38px] px-3 rounded-xl bg-theme-accent text-white text-xs font-semibold flex items-center gap-1 shrink-0 whitespace-nowrap active:scale-95 transition-transform"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>新增成員</span>
-            </button>
-          </div>
-
-          <div className="space-y-2.5">
-            {members.map((member) => (
-              <SwipeableMemberCard
-                key={member.id}
-                member={member}
-                copiedId={copiedMemberId}
-                onCopyInviteLink={handleCopyMemberLink}
-                onToggleStatus={onToggleMemberStatus}
-                onEdit={onEditMember}
-                onDelete={onDeleteMember}
-                onPreview={onPreviewMember}
-              />
-            ))}
-          </div>
-
-          <p className="text-[11px] text-theme-muted leading-relaxed pt-0.5">
-            向左滑動成員卡片或點擊編輯即可刪除；停用或刪除成員後，<strong>過往記錄與照片皆 100% 保留</strong>。
-          </p>
+          )}
         </section>
       )}
 
@@ -781,26 +1208,32 @@ export const FamilySyncTab: React.FC<FamilySyncTabProps> = ({
         </section>
       )}
 
-      {/* Section 3.5: Per-Device Collaboration Notification Settings */}
+      {/* Section 3.5: Per-Device Collaboration Notification Settings (Simplified Photo-Only for Viewer) */}
       <section className="rounded-2xl bg-theme-card border border-theme-border p-4 space-y-3.5">
         <div className="flex items-start justify-between gap-2">
           <div>
             <div className="flex items-center gap-1.5 text-sm font-bold text-theme-text">
               <Bell className="w-4 h-4 text-theme-accent shrink-0" />
-              <span>協作通知設定</span>
+              <span>{isViewer ? '新照片即時通知' : '協作通知設定'}</span>
             </div>
             <p className="text-[11px] text-theme-muted mt-1 leading-relaxed">
-              儲存於本機，各支手機可獨立設定；系統自動過濾，僅通知「非本機身分（{caregiver}）」的新增項目。
+              {isViewer
+                ? `僅檢視模式已自動靜音日常喝奶與換尿布等瑣碎通知，只在爸媽上傳「${profile.name}」的新照片時提醒您。`
+                : `儲存於本機，各支手機可獨立設定；系統自動過濾，僅通知「非本機身分（${caregiver}）」的新增項目。`}
             </p>
           </div>
         </div>
 
-        {/* Toggle 1: Enable Collab Notifications */}
+        {/* Toggle 1: Enable Collab / Photo Notifications */}
         <div className="rounded-xl bg-theme-bg border border-theme-border p-3 flex items-center justify-between gap-3">
           <div className="min-w-0">
-            <div className="text-xs font-bold text-theme-text">啟用協作即時通知</div>
+            <div className="text-xs font-bold text-theme-text">
+              {isViewer ? '有新照片時頂部彈出通知' : '啟用協作即時通知'}
+            </div>
             <div className="text-[11px] text-theme-muted mt-0.5 leading-snug">
-              另一半或照顧者新增紀錄時，頂部彈出提醒橫幅
+              {isViewer
+                ? `有人上傳${profile.name}的新照片時立即提醒，點擊橫幅直接看大圖`
+                : '另一半或照顧者新增紀錄時，頂部彈出提醒橫幅'}
             </div>
           </div>
           <button
@@ -824,68 +1257,72 @@ export const FamilySyncTab: React.FC<FamilySyncTabProps> = ({
           </button>
         </div>
 
-        {/* Option 2: Trigger Condition (when enabled) */}
+        {/* Option 2: Trigger Condition (Admin / Collaborator only — viewer is locked to photo_only) */}
         {collabNotifySettings.enabled && (
           <div className="space-y-2">
-            <div className="text-[11px] font-semibold text-theme-muted px-0.5">
-              通知觸發條件
-            </div>
-            <div className="grid grid-cols-1 gap-2">
-              {(
-                [
-                  {
-                    key: 'all_logs',
-                    title: '任何新紀錄都通知',
-                    desc: '喝奶、換尿布、睡眠、照片等所有新增皆提醒',
-                    icon: Bell,
-                  },
-                  {
-                    key: 'photo_only',
-                    title: '僅上傳照片時通知',
-                    desc: '只在對方上傳隨手拍或附帶生活照時提醒，減少干擾',
-                    icon: Camera,
-                  },
-                ] as const
-              ).map((opt) => {
-                const selected = collabNotifySettings.trigger === opt.key;
-                const Icon = opt.icon;
-                return (
-                  <button
-                    key={opt.key}
-                    type="button"
-                    onClick={() => onUpdateCollabNotifySettings({ trigger: opt.key })}
-                    className={`w-full text-left p-3 rounded-xl border transition-colors flex items-center gap-2.5 ${
-                      selected
-                        ? 'bg-theme-accent/10 border-theme-accent'
-                        : 'bg-theme-bg border-theme-border'
-                    }`}
-                  >
-                    <div
-                      className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
-                        selected
-                          ? 'bg-theme-accent text-white'
-                          : 'bg-theme-card text-theme-muted border border-theme-border'
-                      }`}
-                    >
-                      <Icon className="w-4 h-4" />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="text-xs font-bold text-theme-text">{opt.title}</div>
-                      <div className="text-[11px] text-theme-muted mt-0.5 leading-snug">
-                        {opt.desc}
-                      </div>
-                    </div>
-                    <div
-                      className={`w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 ${
-                        selected ? 'border-theme-accent' : 'border-theme-border'
-                      }`}
-                    >
-                      {selected && <span className="w-2 h-2 rounded-full bg-theme-accent" />}
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
+            {!isViewer && (
+              <>
+                <div className="text-[11px] font-semibold text-theme-muted px-0.5">
+                  通知觸發條件
+                </div>
+                <div className="grid grid-cols-1 gap-2">
+                  {(
+                    [
+                      {
+                        key: 'all_logs',
+                        title: '任何新紀錄都通知',
+                        desc: '喝奶、換尿布、睡眠、照片等所有新增皆提醒',
+                        icon: Bell,
+                      },
+                      {
+                        key: 'photo_only',
+                        title: '僅上傳照片時通知',
+                        desc: '只在對方上傳隨手拍或附帶生活照時提醒，減少干擾',
+                        icon: Camera,
+                      },
+                    ] as const
+                  ).map((opt) => {
+                    const selected = collabNotifySettings.trigger === opt.key;
+                    const Icon = opt.icon;
+                    return (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        onClick={() => onUpdateCollabNotifySettings({ trigger: opt.key })}
+                        className={`w-full text-left p-3 rounded-xl border transition-colors flex items-center gap-2.5 ${
+                          selected
+                            ? 'bg-theme-accent/10 border-theme-accent'
+                            : 'bg-theme-bg border-theme-border'
+                        }`}
+                      >
+                        <div
+                          className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                            selected
+                              ? 'bg-theme-accent text-white'
+                              : 'bg-theme-card text-theme-muted border border-theme-border'
+                          }`}
+                        >
+                          <Icon className="w-4 h-4" />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-bold text-theme-text">{opt.title}</div>
+                          <div className="text-[11px] text-theme-muted mt-0.5 leading-snug">
+                            {opt.desc}
+                          </div>
+                        </div>
+                        <div
+                          className={`w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 ${
+                            selected ? 'border-theme-accent' : 'border-theme-border'
+                          }`}
+                        >
+                          {selected && <span className="w-2 h-2 rounded-full bg-theme-accent" />}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
+            )}
 
             {/* Browser System Notification Permission Row */}
             <div className="rounded-xl bg-theme-bg/80 border border-theme-border px-3 py-2.5 flex items-center justify-between gap-2 text-[11px]">
@@ -917,39 +1354,41 @@ export const FamilySyncTab: React.FC<FamilySyncTabProps> = ({
           </div>
         )}
 
-        {/* Toggle 3: LINE Quick-Share Button After Saving */}
-        <div className="rounded-xl bg-theme-bg border border-theme-border p-3 flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5 text-xs font-bold text-theme-text">
-              <MessageCircle className="w-3.5 h-3.5 text-[#06C755] shrink-0" />
-              <span>完成後顯示「一鍵傳 LINE 通知另一半」</span>
+        {/* Toggle 3: LINE Quick-Share Button After Saving (hidden for viewer since viewer cannot create logs) */}
+        {!isViewer && (
+          <div className="rounded-xl bg-theme-bg border border-theme-border p-3 flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-theme-text">
+                <MessageCircle className="w-3.5 h-3.5 text-[#06C755] shrink-0" />
+                <span>完成後顯示「一鍵傳 LINE 通知另一半」</span>
+              </div>
+              <div className="text-[11px] text-theme-muted mt-0.5 leading-snug">
+                上傳照片或新增紀錄完成後，底部提示提供 LINE 快速傳訊鈕
+              </div>
             </div>
-            <div className="text-[11px] text-theme-muted mt-0.5 leading-snug">
-              上傳照片或新增紀錄完成後，底部提示提供 LINE 快速傳訊鈕
-            </div>
-          </div>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={collabNotifySettings.showLineShareAfterSave}
-            onClick={() =>
-              onUpdateCollabNotifySettings({
-                showLineShareAfterSave: !collabNotifySettings.showLineShareAfterSave,
-              })
-            }
-            className={`relative w-12 h-7 rounded-full transition-colors shrink-0 ${
-              collabNotifySettings.showLineShareAfterSave
-                ? 'bg-theme-accent'
-                : 'bg-[#CBD5CE] dark:bg-[#424C46]'
-            }`}
-          >
-            <span
-              className={`absolute top-0.5 left-0.5 w-6 h-6 rounded-full bg-white shadow-xs transition-transform ${
-                collabNotifySettings.showLineShareAfterSave ? 'translate-x-5' : 'translate-x-0'
+            <button
+              type="button"
+              role="switch"
+              aria-checked={collabNotifySettings.showLineShareAfterSave}
+              onClick={() =>
+                onUpdateCollabNotifySettings({
+                  showLineShareAfterSave: !collabNotifySettings.showLineShareAfterSave,
+                })
+              }
+              className={`relative w-12 h-7 rounded-full transition-colors shrink-0 ${
+                collabNotifySettings.showLineShareAfterSave
+                  ? 'bg-theme-accent'
+                  : 'bg-[#CBD5CE] dark:bg-[#424C46]'
               }`}
-            />
-          </button>
-        </div>
+            >
+              <span
+                className={`absolute top-0.5 left-0.5 w-6 h-6 rounded-full bg-white shadow-xs transition-transform ${
+                  collabNotifySettings.showLineShareAfterSave ? 'translate-x-5' : 'translate-x-0'
+                }`}
+              />
+            </button>
+          </div>
+        )}
       </section>
 
       {/* Section 4: Default-Collapsed Accordion for 5 Day + 5 Night Theme Palette & Eye-Care Auto Switch */}
@@ -1421,7 +1860,7 @@ export const FamilySyncTab: React.FC<FamilySyncTabProps> = ({
       {/* Section 6: PWA Install Prompt */}
       <PWAInstallButton variant="card" />
 
-      {/* Section 7: Share Demo Mode Card (Clean URL without personal api/key params) */}
+      {/* Section 7: Share to Other New Parent Friends Card */}
       <section className="rounded-2xl bg-theme-card border border-theme-border p-4 space-y-3">
         <div className="flex items-start gap-2.5">
           <div className="w-9 h-9 rounded-xl bg-[#E09F67]/15 dark:bg-[#D89D6A]/18 text-[#C88449] dark:text-[#E0A976] flex items-center justify-center shrink-0">
@@ -1429,31 +1868,43 @@ export const FamilySyncTab: React.FC<FamilySyncTabProps> = ({
           </div>
           <div className="min-w-0">
             <div className="text-sm font-bold text-theme-text">
-              分享給其他新手爸媽朋友
+              分享給新手爸媽朋友
             </div>
             <p className="text-xs text-theme-muted mt-0.5 leading-relaxed">
-              自動產生不含個人試算表網址與金鑰的乾淨體驗連結，朋友點開即可直接試用並各自建立自家日誌。
+              附帶乾淨公開網址（不含個人試算表與金鑰），朋友點開即可直接試用並建立自家日誌。
             </p>
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => void handleCopyDemoShare()}
-          className="w-full min-h-[46px] px-4 rounded-xl bg-[#E09F67] dark:bg-[#C68652] text-white text-xs font-bold flex items-center justify-center gap-1.5 active:scale-[0.98] transition-transform"
-        >
-          {copiedShare ? (
-            <>
-              <Check className="w-4 h-4" />
-              <span>已複製體驗版分享文案與乾淨網址！</span>
-            </>
-          ) : (
-            <>
-              <Copy className="w-4 h-4" />
-              <span>複製體驗版分享文案與網址</span>
-            </>
-          )}
-        </button>
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={() => void handleCopyDemoShare()}
+            className="min-h-[46px] px-3 rounded-xl bg-[#E09F67] dark:bg-[#C68652] text-white text-xs font-bold flex items-center justify-center gap-1.5 active:scale-[0.98] transition-transform whitespace-nowrap"
+          >
+            {copiedShare ? (
+              <>
+                <Check className="w-4 h-4 shrink-0" />
+                <span>已複製推薦文案！</span>
+              </>
+            ) : (
+              <>
+                <Copy className="w-3.5 h-3.5 shrink-0" />
+                <span>複製推薦文案</span>
+              </>
+            )}
+          </button>
+
+          <a
+            href={friendLineShareUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="min-h-[46px] px-3 rounded-xl bg-[#06C755] hover:bg-[#05B34C] text-white text-xs font-bold flex items-center justify-center gap-1.5 active:scale-[0.98] transition-transform whitespace-nowrap"
+          >
+            <MessageCircle className="w-4 h-4 shrink-0" />
+            <span>直接傳 LINE 分享</span>
+          </a>
+        </div>
       </section>
 
       {/* Section 8: Manual Archive & Purge Local Demo Data Rescue Card */}

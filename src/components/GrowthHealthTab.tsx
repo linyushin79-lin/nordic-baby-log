@@ -55,6 +55,7 @@ interface GrowthHealthTabProps {
   medical: MedicalRecord[];
   isDark: boolean;
   activeTheme: ThemePalette;
+  isViewer?: boolean;
   onUpsertGrowth: (record: GrowthRecord) => void;
   onDeleteGrowth: (id: string) => void;
   onUpdateVaccine: (vaccine: VaccineRecord) => void;
@@ -99,6 +100,7 @@ export const GrowthHealthTab: React.FC<GrowthHealthTabProps> = ({
   medical,
   isDark,
   activeTheme,
+  isViewer = false,
   onUpsertGrowth,
   onDeleteGrowth,
   onUpdateVaccine,
@@ -368,14 +370,16 @@ export const GrowthHealthTab: React.FC<GrowthHealthTabProps> = ({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setShowGrowthForm((prev) => !prev)}
-            className="min-h-[38px] px-3 rounded-xl bg-[#D68C7C] dark:bg-[#C27B6B] text-white text-xs font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 active:scale-95 transition-transform"
-          >
-            {showGrowthForm ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
-            <span>{showGrowthForm ? '收合' : '新增量測'}</span>
-          </button>
+          {!isViewer && (
+            <button
+              type="button"
+              onClick={() => setShowGrowthForm((prev) => !prev)}
+              className="min-h-[38px] px-3 rounded-xl bg-[#D68C7C] dark:bg-[#C27B6B] text-white text-xs font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 active:scale-95 transition-transform"
+            >
+              {showGrowthForm ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+              <span>{showGrowthForm ? '收合' : '新增量測'}</span>
+            </button>
+          )}
         </div>
 
         {/* Age Stage Segmented Control: 0–12m (0–1 歲) vs 12–24m (1–2 歲) */}
@@ -456,7 +460,7 @@ export const GrowthHealthTab: React.FC<GrowthHealthTabProps> = ({
         </div>
 
         {/* Inline Add Growth Record Form */}
-        {showGrowthForm && (
+        {!isViewer && showGrowthForm && (
           <form
             onSubmit={handleSaveGrowth}
             className="rounded-xl bg-theme-bg border border-theme-border p-3.5 space-y-3"
@@ -740,14 +744,16 @@ export const GrowthHealthTab: React.FC<GrowthHealthTabProps> = ({
                       </div>
                     )}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => onDeleteGrowth(g.id)}
-                    aria-label="刪除此筆量測"
-                    className="w-9 h-9 rounded-lg flex items-center justify-center text-[#9BA7A0] hover:text-[#D68C7C] shrink-0"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  {!isViewer && (
+                    <button
+                      type="button"
+                      onClick={() => onDeleteGrowth(g.id)}
+                      aria-label="刪除此筆量測"
+                      className="w-9 h-9 rounded-lg flex items-center justify-center text-[#9BA7A0] hover:text-[#D68C7C] shrink-0"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
                 </div>
               ))}
             </div>
@@ -760,6 +766,7 @@ export const GrowthHealthTab: React.FC<GrowthHealthTabProps> = ({
         profile={profile}
         caregiver={caregiver}
         checklist={vaccineChecklist}
+        isViewer={isViewer}
         onSaveCheckIn={onUpdateVaccineChecklist}
         onCalendarDownloaded={onCalendarDownloaded}
         onEditingChange={onScheduleEditingChange}
@@ -803,32 +810,43 @@ export const GrowthHealthTab: React.FC<GrowthHealthTabProps> = ({
               return (
                 <div key={vac.id} className="p-3.5">
                   <div className="flex items-start gap-3">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onUpdateVaccine({
-                          ...vac,
-                          completed: !vac.completed,
-                          completedDate:
-                            !vac.completed && !vac.completedDate
-                              ? toLocalDateKey(new Date())
-                              : vac.completedDate,
-                        })
-                      }
-                      aria-label={vac.completed ? '標記為尚未接種' : '標記為已完成接種'}
-                      className="w-10 h-10 -m-1.5 flex items-center justify-center shrink-0 text-theme-accent"
-                    >
-                      {vac.completed ? (
-                        <CheckCircle2 className="w-5 h-5" />
-                      ) : (
-                        <Circle className="w-5 h-5 text-[#B8C4BC] dark:text-[#555F59]" />
-                      )}
-                    </button>
+                    {isViewer ? (
+                      <div className="w-10 h-10 -m-1.5 flex items-center justify-center shrink-0 text-theme-accent">
+                        {vac.completed ? (
+                          <CheckCircle2 className="w-5 h-5" />
+                        ) : (
+                          <Circle className="w-5 h-5 text-[#B8C4BC] dark:text-[#555F59]" />
+                        )}
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateVaccine({
+                            ...vac,
+                            completed: !vac.completed,
+                            completedDate:
+                              !vac.completed && !vac.completedDate
+                                ? toLocalDateKey(new Date())
+                                : vac.completedDate,
+                          })
+                        }
+                        aria-label={vac.completed ? '標記為尚未接種' : '標記為已完成接種'}
+                        className="w-10 h-10 -m-1.5 flex items-center justify-center shrink-0 text-theme-accent"
+                      >
+                        {vac.completed ? (
+                          <CheckCircle2 className="w-5 h-5" />
+                        ) : (
+                          <Circle className="w-5 h-5 text-[#B8C4BC] dark:text-[#555F59]" />
+                        )}
+                      </button>
+                    )}
 
-                    <button
-                      type="button"
-                      onClick={() => setExpandedVacId(isExpanded ? null : vac.id)}
-                      className="min-w-0 flex-1 text-left"
+                    <div
+                      onClick={isViewer ? undefined : () => setExpandedVacId(isExpanded ? null : vac.id)}
+                      role={isViewer ? undefined : 'button'}
+                      tabIndex={isViewer ? undefined : 0}
+                      className={`min-w-0 flex-1 text-left ${isViewer ? '' : 'cursor-pointer'}`}
                     >
                       <div className="text-[11px] font-medium text-theme-muted">
                         {vac.ageMonthLabel} · {vac.fundingType}
@@ -849,10 +867,10 @@ export const GrowthHealthTab: React.FC<GrowthHealthTabProps> = ({
                             .join(' · ')}
                         </div>
                       )}
-                    </button>
+                    </div>
                   </div>
 
-                  {isExpanded && (
+                  {!isViewer && isExpanded && (
                     <div className="mt-3 pt-3 border-t border-theme-border grid grid-cols-2 gap-2.5">
                       <div>
                         <label className="block text-[11px] text-theme-muted mb-1">
@@ -907,22 +925,24 @@ export const GrowthHealthTab: React.FC<GrowthHealthTabProps> = ({
           </div>
         ) : (
           <div className="space-y-3">
-            <button
-              type="button"
-              onClick={openNewMedicalForm}
-              className="w-full min-h-[46px] rounded-2xl bg-theme-card border border-theme-border text-sm font-semibold text-[#D68C7C] dark:text-[#D99586] flex items-center justify-center gap-1.5 active:scale-[0.98] transition-transform"
-            >
-              {showMedForm && !editingMedicalId ? (
-                <X className="w-4 h-4" />
-              ) : (
-                <Plus className="w-4 h-4" />
-              )}
-              <span>
-                {showMedForm && !editingMedicalId ? '取消新增' : '新增就醫或用藥紀錄'}
-              </span>
-            </button>
+            {!isViewer && (
+              <button
+                type="button"
+                onClick={openNewMedicalForm}
+                className="w-full min-h-[46px] rounded-2xl bg-theme-card border border-theme-border text-sm font-semibold text-[#D68C7C] dark:text-[#D99586] flex items-center justify-center gap-1.5 active:scale-[0.98] transition-transform"
+              >
+                {showMedForm && !editingMedicalId ? (
+                  <X className="w-4 h-4" />
+                ) : (
+                  <Plus className="w-4 h-4" />
+                )}
+                <span>
+                  {showMedForm && !editingMedicalId ? '取消新增' : '新增就醫或用藥紀錄'}
+                </span>
+              </button>
+            )}
 
-            {showMedForm && (
+            {!isViewer && showMedForm && (
               <form
                 onSubmit={handleSaveMedical}
                 className="rounded-2xl bg-theme-card border border-theme-border p-4 space-y-3"
@@ -1155,24 +1175,26 @@ export const GrowthHealthTab: React.FC<GrowthHealthTabProps> = ({
                           </div>
                         )}
                       </div>
-                      <div className="flex items-center gap-0.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => openEditMedicalForm(rec)}
-                          aria-label="編輯此筆醫療紀錄"
-                          className="w-9 h-9 rounded-lg flex items-center justify-center text-theme-muted hover:text-theme-accent-strong hover:bg-theme-hover"
-                        >
-                          <Pencil className="w-4 h-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onDeleteMedical(rec.id)}
-                          aria-label="刪除此筆醫療紀錄"
-                          className="w-9 h-9 rounded-lg flex items-center justify-center text-[#9BA7A0] hover:text-[#D68C7C] hover:bg-theme-hover"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
+                      {!isViewer && (
+                        <div className="flex items-center gap-0.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => openEditMedicalForm(rec)}
+                            aria-label="編輯此筆醫療紀錄"
+                            className="w-9 h-9 rounded-lg flex items-center justify-center text-theme-muted hover:text-theme-accent-strong hover:bg-theme-hover"
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onDeleteMedical(rec.id)}
+                            aria-label="刪除此筆醫療紀錄"
+                            className="w-9 h-9 rounded-lg flex items-center justify-center text-[#9BA7A0] hover:text-[#D68C7C] hover:bg-theme-hover"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      )}
                     </div>
                   );
                 })

@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from 'react';
-import { CollabNotifySettings, DailyLogItem } from '../types/baby';
+import { CollabNotifySettings, DailyLogItem, MemberRole } from '../types/baby';
 import { resolveLogPhotoUrl } from '../utils/imageCompress';
 import { describeLogForNotification } from '../utils/photoEntries';
 
@@ -141,7 +141,7 @@ export function useCollabNotify() {
     (
       logs: DailyLogItem[],
       currentCaregiver: string,
-      options?: { isReset?: boolean }
+      options?: { isReset?: boolean; role?: MemberRole; babyName?: string }
     ) => {
       const latestMs = getLatestLogMs(logs);
 
@@ -164,6 +164,9 @@ export function useCollabNotify() {
       const cfg = settingsRef.current;
       if (!cfg.enabled) return;
 
+      const isViewer = options?.role === 'viewer';
+      const effectiveTrigger = isViewer ? 'photo_only' : cfg.trigger;
+
       const me = currentCaregiver.trim();
       const newlyAddedByOthers = logs
         .filter((item) => {
@@ -171,8 +174,9 @@ export function useCollabNotify() {
           if (!Number.isFinite(ms) || ms <= prevSeenMs) return false;
           const author = (item.caregiver || '').trim();
           if (!author || author === me) return false;
-          if (cfg.trigger === 'photo_only') {
-            return item.type === 'photo' || Boolean(resolveLogPhotoUrl(item));
+          if (effectiveTrigger === 'photo_only') {
+            // Strictly notify only when a real photo URL/data exists (silences all non-photo logs for viewer)
+            return Boolean(item.photoDriveUrl || item.photoDataUrl || resolveLogPhotoUrl(item));
           }
           return true;
         })
@@ -186,15 +190,20 @@ export function useCollabNotify() {
       const photoSrc = resolveLogPhotoUrl(featured);
       const desc = describeLogForNotification(featured);
       const extraCount = newlyAddedByOthers.length - 1;
-      const title = `${featured.caregiver}剛${desc.actionText}${extraCount > 0 ? `（另有 ${extraCount} 筆）` : ''}`;
-      const subtitle = desc.isPhoto
-        ? desc.detailText || '點擊立即開啟大圖查看'
-        : desc.detailText || '點擊切換查看最新日誌';
+      const babyLabel = options?.babyName?.trim() || '寶寶';
+
+      const title = isViewer
+        ? `${featured.caregiver} 剛上傳了${babyLabel}的新照片，點擊查看${extraCount > 0 ? `（共 ${extraCount + 1} 張）` : ''}`
+        : `${featured.caregiver}剛${desc.actionText}${extraCount > 0 ? `（另有 ${extraCount} 筆）` : ''}`;
+      const subtitle =
+        isViewer || desc.isPhoto
+          ? desc.detailText || '點擊立即開啟大圖瀏覽'
+          : desc.detailText || '點擊切換查看最新日誌';
 
       const alert: IncomingCollabAlert = {
         id: `${featured.id}-${Date.now()}`,
         log: featured,
-        isPhoto: Boolean(photoSrc),
+        isPhoto: Boolean(photoSrc) || isViewer,
         photoSrc,
         title,
         subtitle,
@@ -209,7 +218,7 @@ export function useCollabNotify() {
         Notification.permission === 'granted'
       ) {
         try {
-          new Notification('寶寶成長日誌 · 協作新動態', {
+          new Notification(isViewer ? `${babyLabel}有新照片囉` : '寶寶成長日誌 · 協作新動態', {
             body: subtitle ? `${title} — ${subtitle}` : title,
             tag: `nordic-collab-${featured.id}`,
           });

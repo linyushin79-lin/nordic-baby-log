@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Calendar, ChevronLeft, ChevronRight, RotateCcw } from 'lucide-react';
+import { ViewDaysLimit } from '../types/baby';
 import {
   calculateDaysOldAtDate,
   formatRocDateWithWeekday,
@@ -13,7 +14,7 @@ interface DateNavigatorBarProps {
   birthDate: string;
   loggedDateKeys: Set<string>;
   minAllowedDateKey?: string | null;
-  viewDaysLimit?: 7 | 30 | null;
+  viewDaysLimit?: ViewDaysLimit;
   onSelectDate: (dateKey: string) => void;
 }
 
@@ -203,8 +204,8 @@ export const DateNavigatorBar: React.FC<DateNavigatorBarProps> = ({
           <div className="pt-1 border-t border-theme-border flex items-center justify-between text-[11px] text-theme-muted">
             <span>
               {viewDaysLimit
-                ? `協作者權限：僅可查看最近 ${viewDaysLimit} 天紀錄`
-                : '點選日期檢視或補登歷史紀錄'}
+                ? `目前權限：僅可查看最近 ${viewDaysLimit} 天紀錄`
+                : '點選日期檢視歷史紀錄'}
             </span>
             <button
               type="button"

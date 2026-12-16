@@ -26,6 +26,7 @@ interface WellBabyScheduleCardProps {
   profile: BabyProfile;
   caregiver: string;
   checklist: VaccineChecklistMap;
+  isViewer?: boolean;
   onSaveCheckIn: (milestoneId: string, entry: VaccineChecklistEntry) => void;
   onCalendarDownloaded?: (itemTitle: string) => void;
   onEditingChange?: (isEditing: boolean) => void;
@@ -69,6 +70,7 @@ export const WellBabyScheduleCard: React.FC<WellBabyScheduleCardProps> = ({
   profile,
   caregiver,
   checklist,
+  isViewer = false,
   onSaveCheckIn,
   onCalendarDownloaded,
   onEditingChange,
@@ -97,6 +99,7 @@ export const WellBabyScheduleCard: React.FC<WellBabyScheduleCardProps> = ({
   }, [activeItem]);
 
   const openCheckInModal = (item: ComputedWellBabyItem) => {
+    if (isViewer) return;
     setActiveItem(item);
     setDraftDate(item.checkEntry?.completedDate || toLocalDateKey(new Date()));
     setDraftNote(item.checkEntry?.note || '');
@@ -216,18 +219,22 @@ export const WellBabyScheduleCard: React.FC<WellBabyScheduleCardProps> = ({
             </div>
 
             <div className="flex items-center gap-2 pt-0.5">
-              <button
-                type="button"
-                onClick={() => openCheckInModal(schedule.nextUpcoming!)}
-                className="flex-1 min-h-[38px] px-3 rounded-xl bg-theme-accent text-white text-xs font-semibold flex items-center justify-center gap-1.5 active:scale-[0.98] transition-transform"
-              >
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>前往打卡</span>
-              </button>
+              {!isViewer && (
+                <button
+                  type="button"
+                  onClick={() => openCheckInModal(schedule.nextUpcoming!)}
+                  className="flex-1 min-h-[38px] px-3 rounded-xl bg-theme-accent text-white text-xs font-semibold flex items-center justify-center gap-1.5 active:scale-[0.98] transition-transform"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>前往打卡</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => handleDownloadIcs(schedule.nextUpcoming!)}
-                className="min-h-[38px] px-3 rounded-xl bg-theme-card border border-theme-border text-theme-text text-xs font-semibold flex items-center justify-center gap-1.5 active:scale-[0.98] transition-transform whitespace-nowrap"
+                className={`${
+                  isViewer ? 'w-full' : ''
+                } min-h-[38px] px-3 rounded-xl bg-theme-card border border-theme-border text-theme-text text-xs font-semibold flex items-center justify-center gap-1.5 active:scale-[0.98] transition-transform whitespace-nowrap`}
               >
                 <CalendarPlus className="w-3.5 h-3.5 text-theme-accent" />
                 <span>加入行事曆</span>
@@ -374,39 +381,45 @@ export const WellBabyScheduleCard: React.FC<WellBabyScheduleCardProps> = ({
                 </div>
 
                 {/* Row 3: Action Buttons (Calendar + Check-In / Edit) */}
-                <div className="pl-6.5 pt-1 flex items-center justify-end gap-2">
-                  {!isCompleted ? (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => handleDownloadIcs(item)}
-                        aria-label={`將 ${item.shortTitle} 加入行事曆`}
-                        className="min-h-[36px] px-2.5 rounded-xl bg-theme-bg border border-theme-border text-theme-text text-xs font-semibold flex items-center gap-1.5 hover:bg-theme-hover active:scale-95 transition-all whitespace-nowrap"
-                      >
-                        <CalendarPlus className="w-3.5 h-3.5 text-theme-accent" />
-                        <span>加入行事曆</span>
-                      </button>
+                {(!isCompleted || !isViewer) && (
+                  <div className="pl-6.5 pt-1 flex items-center justify-end gap-2">
+                    {!isCompleted ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleDownloadIcs(item)}
+                          aria-label={`將 ${item.shortTitle} 加入行事曆`}
+                          className="min-h-[36px] px-2.5 rounded-xl bg-theme-bg border border-theme-border text-theme-text text-xs font-semibold flex items-center gap-1.5 hover:bg-theme-hover active:scale-95 transition-all whitespace-nowrap"
+                        >
+                          <CalendarPlus className="w-3.5 h-3.5 text-theme-accent" />
+                          <span>加入行事曆</span>
+                        </button>
 
-                      <button
-                        type="button"
-                        onClick={() => openCheckInModal(item)}
-                        className="min-h-[36px] px-3 rounded-xl bg-theme-accent text-white text-xs font-semibold flex items-center gap-1.5 active:scale-95 transition-transform whitespace-nowrap"
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>打卡完成</span>
-                      </button>
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => openCheckInModal(item)}
-                      className="min-h-[34px] px-2.5 rounded-xl bg-theme-bg border border-theme-border text-theme-muted hover:text-theme-text text-xs font-semibold flex items-center gap-1.5 active:scale-95 transition-all whitespace-nowrap"
-                    >
-                      <Pencil className="w-3.5 h-3.5" />
-                      <span>編輯打卡／備註</span>
-                    </button>
-                  )}
-                </div>
+                        {!isViewer && (
+                          <button
+                            type="button"
+                            onClick={() => openCheckInModal(item)}
+                            className="min-h-[36px] px-3 rounded-xl bg-theme-accent text-white text-xs font-semibold flex items-center gap-1.5 active:scale-95 transition-transform whitespace-nowrap"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>打卡完成</span>
+                          </button>
+                        )}
+                      </>
+                    ) : (
+                      !isViewer && (
+                        <button
+                          type="button"
+                          onClick={() => openCheckInModal(item)}
+                          className="min-h-[34px] px-2.5 rounded-xl bg-theme-bg border border-theme-border text-theme-muted hover:text-theme-text text-xs font-semibold flex items-center gap-1.5 active:scale-95 transition-all whitespace-nowrap"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                          <span>編輯打卡／備註</span>
+                        </button>
+                      )
+                    )}
+                  </div>
+                )}
               </div>
             );
           })}

@@ -8,6 +8,7 @@ interface HandoverPinCardProps {
   updatedBy?: string;
   updatedAt?: string;
   isChristmasActive?: boolean;
+  readOnly?: boolean;
   onSave: (nextNote: string) => void;
 }
 
@@ -16,6 +17,7 @@ export const HandoverPinCard: React.FC<HandoverPinCardProps> = ({
   updatedBy,
   updatedAt,
   isChristmasActive = false,
+  readOnly = false,
   onSave,
 }) => {
   const [editing, setEditing] = useState(false);
@@ -26,9 +28,14 @@ export const HandoverPinCard: React.FC<HandoverPinCardProps> = ({
   }, [note, editing]);
 
   const handleSave = () => {
+    if (readOnly) return;
     onSave(draft);
     setEditing(false);
   };
+
+  if (readOnly && !note.trim()) {
+    return null;
+  }
 
   return (
     <section
@@ -48,38 +55,39 @@ export const HandoverPinCard: React.FC<HandoverPinCardProps> = ({
           )}
         </div>
 
-        {!editing ? (
-          <button
-            type="button"
-            onClick={() => setEditing(true)}
-            className="min-h-[34px] px-2.5 rounded-lg text-xs font-semibold text-theme-muted hover:bg-black/5 dark:hover:bg-white/5 flex items-center gap-1 whitespace-nowrap"
-          >
-            <Pencil className="w-3 h-3" />
-            <span>編輯</span>
-          </button>
-        ) : (
-          <div className="flex items-center gap-1">
+        {!readOnly &&
+          (!editing ? (
             <button
               type="button"
-              onClick={() => {
-                setDraft(note);
-                setEditing(false);
-              }}
-              aria-label="取消編輯"
-              className="w-8 h-8 rounded-lg flex items-center justify-center text-theme-muted hover:bg-black/5 dark:hover:bg-white/5"
+              onClick={() => setEditing(true)}
+              className="min-h-[34px] px-2.5 rounded-lg text-xs font-semibold text-theme-muted hover:bg-black/5 dark:hover:bg-white/5 flex items-center gap-1 whitespace-nowrap"
             >
-              <X className="w-4 h-4" />
+              <Pencil className="w-3 h-3" />
+              <span>編輯</span>
             </button>
-            <button
-              type="button"
-              onClick={handleSave}
-              className="min-h-[32px] px-2.5 rounded-lg bg-theme-accent text-white text-xs font-semibold flex items-center gap-1"
-            >
-              <Check className="w-3.5 h-3.5" />
-              <span>儲存</span>
-            </button>
-          </div>
-        )}
+          ) : (
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setDraft(note);
+                  setEditing(false);
+                }}
+                aria-label="取消編輯"
+                className="w-8 h-8 rounded-lg flex items-center justify-center text-theme-muted hover:bg-black/5 dark:hover:bg-white/5"
+              >
+                <X className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={handleSave}
+                className="min-h-[32px] px-2.5 rounded-lg bg-theme-accent text-white text-xs font-semibold flex items-center gap-1"
+              >
+                <Check className="w-3.5 h-3.5" />
+                <span>儲存</span>
+              </button>
+            </div>
+          ))}
       </div>
 
       {editing ? (

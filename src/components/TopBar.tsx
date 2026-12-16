@@ -118,12 +118,14 @@ export const TopBar: React.FC<TopBarProps> = ({
         <div className="flex items-center gap-1.5 text-[11px] text-theme-muted leading-tight mt-0.5 truncate">
           <span
             className={`font-semibold whitespace-nowrap ${
-              isInviteMode
-                ? 'text-[#C88449] dark:text-[#E0A976]'
-                : 'text-theme-text'
+              currentRole === 'viewer'
+                ? 'text-[#4E7286] dark:text-[#9EC1D4]'
+                : isInviteMode
+                  ? 'text-[#C88449] dark:text-[#E0A976]'
+                  : 'text-theme-text'
             }`}
           >
-            記錄人：{caregiver}
+            {currentRole === 'viewer' ? `檢視者：${caregiver}` : `記錄人：${caregiver}`}
           </span>
           <span aria-hidden="true">·</span>
           {currentRole === 'admin' ? (

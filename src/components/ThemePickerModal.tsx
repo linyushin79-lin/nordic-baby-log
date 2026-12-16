@@ -1,5 +1,6 @@
 import React, { useEffect } from 'react';
 import { Palette, X } from 'lucide-react';
+import { useSwipeToDismiss } from '../hooks/useSwipeToDismiss';
 import { DayThemeId, NightThemeId, ThemeMode } from '../types/baby';
 import { ThemePaletteSelector } from './ThemePaletteSelector';
 
@@ -35,11 +36,14 @@ export const ThemePickerModal: React.FC<ThemePickerModalProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, onClose]);
 
+  const swipe = useSwipeToDismiss({ open, onClose });
+
   if (!open) return null;
 
   return (
     <div
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-[2px]"
+      style={swipe.backdropStyle}
       role="dialog"
       aria-modal="true"
       aria-label="主題色票快速設定"
@@ -47,14 +51,23 @@ export const ThemePickerModal: React.FC<ThemePickerModalProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-md max-h-[88vh] flex flex-col rounded-t-3xl sm:rounded-3xl bg-theme-card border border-theme-border shadow-2xl overflow-hidden">
+      <div
+        className="w-full max-w-md max-h-[88vh] flex flex-col rounded-t-3xl sm:rounded-3xl bg-theme-card border border-theme-border shadow-2xl overflow-hidden"
+        style={swipe.sheetStyle}
+      >
         {/* Grab handle on mobile */}
-        <div className="sm:hidden flex justify-center pt-2.5 pb-1">
-          <div className="w-10 h-1 rounded-full bg-theme-border" />
+        <div
+          {...swipe.headerTouchHandlers}
+          className="sm:hidden flex justify-center pt-3 pb-1.5 touch-none select-none cursor-grab active:cursor-grabbing"
+        >
+          <div className="w-10 h-1.5 rounded-full bg-theme-border" />
         </div>
 
         {/* Header */}
-        <div className="px-4 py-3 border-b border-theme-border flex items-center justify-between gap-2">
+        <div
+          {...swipe.headerTouchHandlers}
+          className="px-4 py-3 border-b border-theme-border flex items-center justify-between gap-2 touch-none select-none"
+        >
           <div className="flex items-center gap-2 min-w-0">
             <div className="w-8 h-8 rounded-xl bg-theme-accent/15 text-theme-accent-strong flex items-center justify-center shrink-0">
               <Palette className="w-4 h-4" />
@@ -80,7 +93,11 @@ export const ThemePickerModal: React.FC<ThemePickerModalProps> = ({
         </div>
 
         {/* Scrollable Body */}
-        <div className="flex-1 overflow-y-auto px-4 py-4">
+        <div
+          ref={swipe.scrollContainerRef}
+          {...swipe.contentTouchHandlers}
+          className="flex-1 overflow-y-auto px-4 py-4"
+        >
           <ThemePaletteSelector
             themeMode={themeMode}
             isDark={isDark}

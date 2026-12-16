@@ -78,6 +78,7 @@ interface DailyLogTabProps {
   viewDaysLimit?: ViewDaysLimit;
   activeSleep: ActiveSleepSession | null;
   isChristmasActive?: boolean;
+  isViewer?: boolean;
   onSelectDate: (dateKey: string) => void;
   onSaveHandoverNote: (nextNote: string) => void;
   onSaveFeedReminderSettings: (patch: ReminderSettingsPatch) => void;
@@ -223,22 +224,41 @@ const TimelineRow: React.FC<{
   title: string;
   subline: string;
   isWarning: boolean;
+  readOnly?: boolean;
   onEdit: () => void;
   onRequestDelete: () => void;
   onPreviewPhoto: (src: string) => void;
-}> = ({ item, iconStyle, title, subline, isWarning, onEdit, onRequestDelete, onPreviewPhoto }) => {
+}> = ({
+  item,
+  iconStyle,
+  title,
+  subline,
+  isWarning,
+  readOnly = false,
+  onEdit,
+  onRequestDelete,
+  onPreviewPhoto,
+}) => {
   return (
     <div
-      onClick={onEdit}
-      role="button"
-      tabIndex={0}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          onEdit();
-        }
-      }}
-      className="w-full min-h-[68px] px-3.5 py-3 bg-theme-card flex items-center gap-3 text-left hover:bg-theme-hover transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-theme-accent"
+      onClick={readOnly ? undefined : onEdit}
+      role={readOnly ? undefined : 'button'}
+      tabIndex={readOnly ? undefined : 0}
+      onKeyDown={
+        readOnly
+          ? undefined
+          : (e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                onEdit();
+              }
+            }
+      }
+      className={`w-full min-h-[68px] px-3.5 py-3 bg-theme-card flex items-center gap-3 text-left ${
+        readOnly
+          ? ''
+          : 'hover:bg-theme-hover transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-theme-accent'
+      }`}
     >
       <div
         className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${iconStyle.bg} ${iconStyle.color}`}
@@ -296,18 +316,20 @@ const TimelineRow: React.FC<{
           {item.caregiver}
         </span>
 
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onRequestDelete();
-          }}
-          aria-label="刪除此紀錄"
-          title="刪除紀錄"
-          className="w-9 h-9 rounded-xl flex items-center justify-center text-[#96A59C] dark:text-[#78857E] hover:text-[#C86452] hover:bg-theme-hover transition-colors shrink-0"
-        >
-          <Trash2 className="w-4 h-4" />
-        </button>
+        {!readOnly && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onRequestDelete();
+            }}
+            aria-label="刪除此紀錄"
+            title="刪除紀錄"
+            className="w-9 h-9 rounded-xl flex items-center justify-center text-[#96A59C] dark:text-[#78857E] hover:text-[#C86452] hover:bg-theme-hover transition-colors shrink-0"
+          >
+            <Trash2 className="w-4 h-4" />
+          </button>
+        )}
       </div>
     </div>
   );
@@ -326,6 +348,7 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
   viewDaysLimit,
   activeSleep,
   isChristmasActive = false,
+  isViewer = false,
   onSelectDate,
   onSaveHandoverNote,
   onSaveFeedReminderSettings,
@@ -580,9 +603,9 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
     [lastMilk?.timestamp, profile.feedingIntervalHours, nowMs, prepLeadMinutes]
   );
 
-  // Schedule automatic browser Notification + gentle chime at prep reminder time when enabled
+  // Schedule automatic browser Notification + gentle chime at prep reminder time when enabled (disabled for viewer)
   useEffect(() => {
-    if (!isReminderEnabled || !lastMilk || !nextFeedForecast) return;
+    if (isViewer || !isReminderEnabled || !lastMilk || !nextFeedForecast) return;
     const reminderKey = `${lastMilk.id}_${profile.feedingIntervalHours}_${prepLeadMinutes}`;
     const delayMs = nextFeedForecast.prepReminderMs - Date.now();
 
@@ -619,6 +642,7 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
 
     return () => window.clearTimeout(timerId);
   }, [
+    isViewer,
     isReminderEnabled,
     lastMilk,
     nextFeedForecast?.prepReminderMs,
@@ -630,6 +654,7 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
 
   // Smart background scheduler for Daily Supplement check-in (anti-disturb: only if NOT done today) & Temperature reminders
   useEffect(() => {
+    if (isViewer) return;
     const fireAlert = (dedupeKey: string, title: string, bodyText: string) => {
       markFiredReminderKey(dedupeKey);
       setInAppAlertBanner(bodyText);
@@ -719,6 +744,7 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
       }
     }
   }, [
+    isViewer,
     nowMs,
     todayKey,
     profile.id,
@@ -1074,6 +1100,7 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
         updatedBy={handoverNoteUpdatedBy}
         updatedAt={handoverNoteUpdatedAt}
         isChristmasActive={isChristmasActive}
+        readOnly={isViewer}
         onSave={onSaveHandoverNote}
       />
 
@@ -1092,23 +1119,25 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
               {formatStopwatch(activeSleep.startTime, nowMs)}
             </div>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={onCancelSleepTimer}
-              className="min-h-[44px] px-3 rounded-xl bg-white/15 hover:bg-white/25 text-xs font-medium transition-colors"
-            >
-              取消
-            </button>
-            <button
-              type="button"
-              onClick={onStopSleepTimer}
-              className="min-h-[44px] px-3.5 rounded-xl bg-white text-[#3E5C6D] text-xs font-bold flex items-center gap-1.5 active:scale-95 transition-transform"
-            >
-              <Square className="w-3.5 h-3.5 fill-current" />
-              <span>醒來了</span>
-            </button>
-          </div>
+          {!isViewer && (
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={onCancelSleepTimer}
+                className="min-h-[44px] px-3 rounded-xl bg-white/15 hover:bg-white/25 text-xs font-medium transition-colors"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={onStopSleepTimer}
+                className="min-h-[44px] px-3.5 rounded-xl bg-white text-[#3E5C6D] text-xs font-bold flex items-center gap-1.5 active:scale-95 transition-transform"
+              >
+                <Square className="w-3.5 h-3.5 fill-current" />
+                <span>醒來了</span>
+              </button>
+            </div>
+          )}
         </section>
       )}
 
@@ -1120,27 +1149,29 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
           </div>
 
           {/* Dedicated Unified Reminder Center Trigger */}
-          <button
-            type="button"
-            onClick={() => openReminderCenter('feed')}
-            className={`min-h-[34px] px-3 rounded-xl text-xs font-semibold border flex items-center gap-1.5 whitespace-nowrap active:scale-95 transition-all ${
-              anyReminderEnabled
-                ? 'bg-theme-accent/15 border-theme-accent/40 text-theme-accent-strong'
-                : 'bg-theme-bg border-theme-border text-theme-muted'
-            }`}
-          >
-            {anyReminderEnabled ? (
-              <>
-                <Bell className="w-3.5 h-3.5 text-theme-accent" />
-                <span>已設提醒</span>
-              </>
-            ) : (
-              <>
-                <BellOff className="w-3.5 h-3.5" />
-                <span>設提醒</span>
-              </>
-            )}
-          </button>
+          {!isViewer && (
+            <button
+              type="button"
+              onClick={() => openReminderCenter('feed')}
+              className={`min-h-[34px] px-3 rounded-xl text-xs font-semibold border flex items-center gap-1.5 whitespace-nowrap active:scale-95 transition-all ${
+                anyReminderEnabled
+                  ? 'bg-theme-accent/15 border-theme-accent/40 text-theme-accent-strong'
+                  : 'bg-theme-bg border-theme-border text-theme-muted'
+              }`}
+            >
+              {anyReminderEnabled ? (
+                <>
+                  <Bell className="w-3.5 h-3.5 text-theme-accent" />
+                  <span>已設提醒</span>
+                </>
+              ) : (
+                <>
+                  <BellOff className="w-3.5 h-3.5" />
+                  <span>設提醒</span>
+                </>
+              )}
+            </button>
+          )}
         </div>
 
         <div className="flex items-start justify-between gap-3">
@@ -1151,16 +1182,31 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
             <div className="text-xs text-theme-muted mt-1 truncate">
               {lastMilk
                 ? `${formatTimeHM(lastMilk.timestamp)} · ${describeLastMilk(lastMilk)}`
-                : '點下方按鈕開始第一筆紀錄'}
+                : isViewer
+                  ? '尚無喝奶紀錄'
+                  : '點下方按鈕開始第一筆紀錄'}
             </div>
           </div>
 
           {/* Next Meal Forecast Readout */}
           {nextFeedForecast && (
-            <button
-              type="button"
-              onClick={() => openReminderCenter('feed')}
+            <div
+              onClick={isViewer ? undefined : () => openReminderCenter('feed')}
+              role={isViewer ? undefined : 'button'}
+              tabIndex={isViewer ? undefined : 0}
+              onKeyDown={
+                isViewer
+                  ? undefined
+                  : (e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        openReminderCenter('feed');
+                      }
+                    }
+              }
               className={`rounded-xl px-2.5 py-2 text-right shrink-0 border transition-colors ${
+                isViewer ? '' : 'cursor-pointer'
+              } ${
                 nextFeedForecast.isOverdue
                   ? 'bg-[#D68C7C]/14 dark:bg-[#D99586]/18 border-[#D68C7C]/40'
                   : nextFeedForecast.isDueSoon
@@ -1194,14 +1240,14 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
               >
                 {nextFeedForecast.statusText}
               </div>
-              {isReminderEnabled && (
+              {!isViewer && isReminderEnabled && (
                 <div className="text-[10px] font-num text-theme-accent-strong mt-0.5">
                   {prepLeadMinutes > 0
                     ? `${nextFeedForecast.prepTimeLabel} 提前 ${prepLeadMinutes} 分提醒`
                     : `${nextFeedForecast.nextTimeLabel} 準點提醒`}
                 </div>
               )}
-            </button>
+            </div>
           )}
         </div>
 
@@ -1274,59 +1320,80 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
               <span className="text-[11px] font-medium text-theme-muted whitespace-nowrap shrink-0">
                 每日打卡：
               </span>
-              {dayStats.supplementChecklist.map((supp) => (
-                <button
-                  key={supp.name}
-                  type="button"
-                  onClick={() => {
-                    if (!supp.done) {
-                      onQuickCheckSupplement(supp.name);
-                    } else {
-                      setPendingCancelSupp({
-                        name: supp.name,
-                        matchedLogIds: supp.matchedLogIds,
-                      });
+              {dayStats.supplementChecklist.map((supp) =>
+                isViewer ? (
+                  <span
+                    key={supp.name}
+                    className={`min-h-[32px] px-2.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 border whitespace-nowrap shrink-0 ${
+                      supp.done
+                        ? 'bg-theme-accent/15 border-theme-accent/35 text-theme-accent-strong'
+                        : 'bg-theme-bg border-theme-border text-theme-muted'
+                    }`}
+                  >
+                    {supp.done ? (
+                      <CheckCircle2 className="w-3.5 h-3.5 text-theme-accent" />
+                    ) : (
+                      <Circle className="w-3.5 h-3.5 text-[#A5B4AC]" />
+                    )}
+                    <span>{supp.name}</span>
+                  </span>
+                ) : (
+                  <button
+                    key={supp.name}
+                    type="button"
+                    onClick={() => {
+                      if (!supp.done) {
+                        onQuickCheckSupplement(supp.name);
+                      } else {
+                        setPendingCancelSupp({
+                          name: supp.name,
+                          matchedLogIds: supp.matchedLogIds,
+                        });
+                      }
+                    }}
+                    aria-label={
+                      supp.done
+                        ? `已打卡「${supp.name}」，點擊可取消打卡`
+                        : `打卡「${supp.name}」`
                     }
-                  }}
-                  aria-label={
-                    supp.done
-                      ? `已打卡「${supp.name}」，點擊可取消打卡`
-                      : `打卡「${supp.name}」`
-                  }
-                  className={`min-h-[34px] px-2.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 border whitespace-nowrap shrink-0 active:scale-95 transition-all ${
-                    supp.done
-                      ? 'bg-theme-accent/15 border-theme-accent/35 text-theme-accent-strong hover:border-[#D68C7C]/60'
-                      : 'bg-theme-bg border-theme-border text-theme-text hover:border-[#6B9080]'
-                  }`}
-                >
-                  {supp.done ? (
-                    <CheckCircle2 className="w-3.5 h-3.5 text-theme-accent" />
-                  ) : (
-                    <Circle className="w-3.5 h-3.5 text-[#A5B4AC]" />
-                  )}
-                  <span>{supp.name}</span>
-                </button>
-              ))}
+                    className={`min-h-[34px] px-2.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 border whitespace-nowrap shrink-0 active:scale-95 transition-all ${
+                      supp.done
+                        ? 'bg-theme-accent/15 border-theme-accent/35 text-theme-accent-strong hover:border-[#D68C7C]/60'
+                        : 'bg-theme-bg border-theme-border text-theme-text hover:border-[#6B9080]'
+                    }`}
+                  >
+                    {supp.done ? (
+                      <CheckCircle2 className="w-3.5 h-3.5 text-theme-accent" />
+                    ) : (
+                      <Circle className="w-3.5 h-3.5 text-[#A5B4AC]" />
+                    )}
+                    <span>{supp.name}</span>
+                  </button>
+                )
+              )}
             </div>
 
-            <button
-              type="button"
-              onClick={() => openReminderCenter('supplement')}
-              aria-label="設定每日保健品打卡提醒"
-              className={`min-h-[34px] px-2.5 rounded-xl text-[11px] font-semibold border flex items-center gap-1 whitespace-nowrap shrink-0 active:scale-95 transition-all ${
-                anySuppReminderEnabled
-                  ? 'bg-theme-accent/15 border-theme-accent/40 text-theme-accent-strong'
-                  : 'bg-theme-bg border-theme-border text-theme-muted'
-              }`}
-            >
-              <AlarmClock className="w-3.5 h-3.5" />
-              <span>{anySuppReminderEnabled ? '已設提醒' : '打卡提醒'}</span>
-            </button>
+            {!isViewer && (
+              <button
+                type="button"
+                onClick={() => openReminderCenter('supplement')}
+                aria-label="設定每日保健品打卡提醒"
+                className={`min-h-[34px] px-2.5 rounded-xl text-[11px] font-semibold border flex items-center gap-1 whitespace-nowrap shrink-0 active:scale-95 transition-all ${
+                  anySuppReminderEnabled
+                    ? 'bg-theme-accent/15 border-theme-accent/40 text-theme-accent-strong'
+                    : 'bg-theme-bg border-theme-border text-theme-muted'
+                }`}
+              >
+                <AlarmClock className="w-3.5 h-3.5" />
+                <span>{anySuppReminderEnabled ? '已設提醒' : '打卡提醒'}</span>
+              </button>
+            )}
           </div>
         )}
       </section>
 
-      {/* 3. One-Tap Repeat Milk + Horizontal Scrollable 9-Item Quick Action Bar */}
+      {/* 3. One-Tap Repeat Milk + Horizontal Scrollable 9-Item Quick Action Bar (Hidden for Viewer) */}
+      {!isViewer && (
       <section aria-label="單手快捷紀錄" className="space-y-2.5">
         <button
           type="button"
@@ -1516,6 +1583,7 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
           </div>
         </div>
       </section>
+      )}
 
       {/* 4. Featured Baby Album Wall (replaces legacy AI card) */}
       <section
@@ -1529,14 +1597,16 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => onOpenQuickAdd('photo')}
-              className="min-h-[30px] px-2.5 rounded-lg bg-theme-accent text-white text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap active:scale-95 transition-transform"
-            >
-              <Plus className="w-3 h-3" />
-              <span>隨手拍</span>
-            </button>
+            {!isViewer && (
+              <button
+                type="button"
+                onClick={() => onOpenQuickAdd('photo')}
+                className="min-h-[30px] px-2.5 rounded-lg bg-theme-accent text-white text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap active:scale-95 transition-transform"
+              >
+                <Plus className="w-3 h-3" />
+                <span>隨手拍</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={onOpenAlbumTab}
@@ -1549,18 +1619,29 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
         </div>
 
         {featuredPhotos.length === 0 ? (
-          <button
-            type="button"
-            onClick={() => onOpenQuickAdd('photo')}
-            className="w-full py-5 px-3 rounded-xl border border-dashed border-theme-border bg-theme-bg/70 hover:bg-theme-hover text-center space-y-1 transition-colors"
-          >
-            <div className="text-xs font-semibold text-theme-text">
-              還沒留下 {profile.name} 的成長照片
+          isViewer ? (
+            <div className="w-full py-5 px-3 rounded-xl border border-dashed border-theme-border bg-theme-bg/70 text-center space-y-1">
+              <div className="text-xs font-semibold text-theme-text">
+                目前尚無 {profile.name} 的成長照片
+              </div>
+              <div className="text-[11px] text-theme-muted">
+                爸媽上傳新照片後，這裡就會同步呈現最新成長瞬間
+              </div>
             </div>
-            <div className="text-[11px] text-theme-muted">
-              點擊立即拍下或挑選一張生活照，同步收錄進家庭相簿
-            </div>
-          </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onOpenQuickAdd('photo')}
+              className="w-full py-5 px-3 rounded-xl border border-dashed border-theme-border bg-theme-bg/70 hover:bg-theme-hover text-center space-y-1 transition-colors"
+            >
+              <div className="text-xs font-semibold text-theme-text">
+                還沒留下 {profile.name} 的成長照片
+              </div>
+              <div className="text-[11px] text-theme-muted">
+                點擊立即拍下或挑選一張生活照，同步收錄進家庭相簿
+              </div>
+            </button>
+          )
         ) : (
           <div className="flex items-center gap-2 overflow-x-auto pb-0.5 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             {featuredPhotos.map((entry, idx) => (
@@ -1599,7 +1680,7 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
             <span>{isViewingToday ? '今日時間軸' : `${selectedDateKey} 時間軸`}</span>
             {isChristmasActive && <HollyBellSvg className="w-5 h-4 -my-0.5" />}
             <span className="font-normal font-num text-theme-muted">
-              ({selectedDayLogs.length} 筆 · 點擊編輯)
+              {isViewer ? `(${selectedDayLogs.length} 筆)` : `(${selectedDayLogs.length} 筆 · 點擊編輯)`}
             </span>
           </div>
 
@@ -1626,13 +1707,19 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
           {selectedDayLogs.length === 0 ? (
             <div className="py-10 px-4 text-center">
               <p className="text-sm font-medium text-theme-muted">
-                {isViewingToday
-                  ? '目前尚無紀錄，點擊新增第一筆吧！'
-                  : `${selectedDateKey} 尚無紀錄，點擊新增第一筆吧！`}
+                {isViewer
+                  ? isViewingToday
+                    ? '今日尚無紀錄'
+                    : `${selectedDateKey} 尚無紀錄`
+                  : isViewingToday
+                    ? '目前尚無紀錄，點擊新增第一筆吧！'
+                    : `${selectedDateKey} 尚無紀錄，點擊新增第一筆吧！`}
               </p>
-              <p className="text-xs text-[#8A9890] mt-1">
-                點擊上方快捷按鈕即可快速新增喝奶、尿布或隨手拍紀錄
-              </p>
+              {!isViewer && (
+                <p className="text-xs text-[#8A9890] mt-1">
+                  點擊上方快捷按鈕即可快速新增喝奶、尿布或隨手拍紀錄
+                </p>
+              )}
             </div>
           ) : (
             selectedDayLogs.map((item) => {
@@ -1650,6 +1737,7 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
                   title={rowTitle}
                   subline={rowSubline}
                   isWarning={isWarning}
+                  readOnly={isViewer}
                   onEdit={() => onEditItem(item)}
                   onRequestDelete={() =>
                     setPendingDeleteItem({
@@ -1788,7 +1876,7 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
         babyBirthDate={profile.birthDate}
         onChangeIndex={setLightboxIndex}
         onClose={() => setLightboxIndex(null)}
-        onSaveNote={onSavePhotoNote}
+        onSaveNote={isViewer ? undefined : onSavePhotoNote}
         onEditingChange={onPhotoEditingChange}
       />
     </div>

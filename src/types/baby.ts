@@ -58,9 +58,9 @@ export type QuickTagCategory =
 
 export type CustomQuickTagsMap = Partial<Record<QuickTagCategory, string[]>>;
 
-export type MemberRole = 'admin' | 'collaborator';
+export type MemberRole = 'admin' | 'collaborator' | 'viewer';
 export type MemberStatus = 'active' | 'disabled';
-export type ViewDaysLimit = 7 | 30 | null;
+export type ViewDaysLimit = number | null;
 
 export interface FamilyMember {
   id: string;

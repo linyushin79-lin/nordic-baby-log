@@ -28,6 +28,7 @@ type AlbumViewMode = 'story' | 'grid';
 interface BabyAlbumTabProps {
   profile: BabyProfile;
   logs: DailyLogItem[];
+  isViewer?: boolean;
   onOpenQuickPhoto: () => void;
   onSavePhotoNote: (log: DailyLogItem, nextNote: string) => void;
   onEditingChange?: (isEditing: boolean) => void;
@@ -54,6 +55,7 @@ const caregiverBadgeClass = (name: string): string => {
 export const BabyAlbumTab: React.FC<BabyAlbumTabProps> = ({
   profile,
   logs,
+  isViewer = false,
   onOpenQuickPhoto,
   onSavePhotoNote,
   onEditingChange,
@@ -138,6 +140,7 @@ export const BabyAlbumTab: React.FC<BabyAlbumTabProps> = ({
   }, [filteredPhotos, profile.birthDate]);
 
   const openInlineEditor = (entry: PhotoEntry) => {
+    if (isViewer) return;
     setInlineDraft(entry.customNote);
     setInlineEditingId(entry.id);
     window.setTimeout(() => {
@@ -187,14 +190,16 @@ export const BabyAlbumTab: React.FC<BabyAlbumTabProps> = ({
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={onOpenQuickPhoto}
-            className="min-h-[42px] px-3.5 rounded-xl bg-theme-accent text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 shadow-xs active:scale-95 transition-transform"
-          >
-            <Camera className="w-4 h-4 shrink-0" />
-            <span>新增隨手拍</span>
-          </button>
+          {!isViewer && (
+            <button
+              type="button"
+              onClick={onOpenQuickPhoto}
+              className="min-h-[42px] px-3.5 rounded-xl bg-theme-accent text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 shadow-xs active:scale-95 transition-transform"
+            >
+              <Camera className="w-4 h-4 shrink-0" />
+              <span>新增隨手拍</span>
+            </button>
+          )}
         </div>
 
         {/* Dual View Switcher: Story Timeline (Default) vs Compact Grid */}
@@ -307,8 +312,12 @@ export const BabyAlbumTab: React.FC<BabyAlbumTabProps> = ({
             </h3>
             <p className="text-xs text-theme-muted leading-relaxed">
               {allPhotos.length === 0
-                ? '拍下第一個微笑、熟睡模樣或日常照顧瞬間，照片將自動壓縮並同步至雲端相簿。'
-                : '可以清除搜尋關鍵字、切換其他分類，或立刻拍下新的成長瞬間。'}
+                ? isViewer
+                  ? '爸媽上傳新照片後，這裡就會自動呈現最新成長相簿。'
+                  : '拍下第一個微笑、熟睡模樣或日常照顧瞬間，照片將自動壓縮並同步至雲端相簿。'
+                : isViewer
+                  ? '可以清除搜尋關鍵字或切換其他分類瀏覽照片。'
+                  : '可以清除搜尋關鍵字、切換其他分類，或立刻拍下新的成長瞬間。'}
             </p>
           </div>
           <div className="pt-1 flex items-center justify-center gap-2 flex-wrap">
@@ -324,14 +333,16 @@ export const BabyAlbumTab: React.FC<BabyAlbumTabProps> = ({
                 查看全部照片
               </button>
             )}
-            <button
-              type="button"
-              onClick={onOpenQuickPhoto}
-              className="min-h-[42px] px-4 rounded-xl bg-theme-accent text-white text-xs font-semibold inline-flex items-center gap-1.5 active:scale-95 transition-transform"
-            >
-              <Camera className="w-4 h-4" />
-              <span>{allPhotos.length === 0 ? '拍下第一張照片' : '新增隨手拍'}</span>
-            </button>
+            {!isViewer && (
+              <button
+                type="button"
+                onClick={onOpenQuickPhoto}
+                className="min-h-[42px] px-4 rounded-xl bg-theme-accent text-white text-xs font-semibold inline-flex items-center gap-1.5 active:scale-95 transition-transform"
+              >
+                <Camera className="w-4 h-4" />
+                <span>{allPhotos.length === 0 ? '拍下第一張照片' : '新增隨手拍'}</span>
+              </button>
+            )}
           </div>
         </section>
       ) : viewMode === 'story' ? (
@@ -412,7 +423,7 @@ export const BabyAlbumTab: React.FC<BabyAlbumTabProps> = ({
                               <span>{entry.theme.label}</span>
                             </span>
 
-                            {entry.customNote && !isEditingThis && (
+                            {!isViewer && entry.customNote && !isEditingThis && (
                               <button
                                 type="button"
                                 onClick={() => openInlineEditor(entry)}
@@ -483,14 +494,16 @@ export const BabyAlbumTab: React.FC<BabyAlbumTabProps> = ({
                               <p className="text-[13.5px] font-medium text-theme-text/85 leading-snug">
                                 {entry.summary}
                               </p>
-                              <button
-                                type="button"
-                                onClick={() => openInlineEditor(entry)}
-                                className="w-full min-h-[38px] px-3 py-2 rounded-xl border border-dashed border-theme-accent/45 bg-theme-accent/[0.05] hover:bg-theme-accent/[0.10] text-left text-xs font-medium text-theme-accent-strong flex items-center gap-1.5 transition-colors active:scale-[0.99]"
-                              >
-                                <PencilLine className="w-3.5 h-3.5 shrink-0" />
-                                <span>點此補上這張照片的紀念文字...</span>
-                              </button>
+                              {!isViewer && (
+                                <button
+                                  type="button"
+                                  onClick={() => openInlineEditor(entry)}
+                                  className="w-full min-h-[38px] px-3 py-2 rounded-xl border border-dashed border-theme-accent/45 bg-theme-accent/[0.05] hover:bg-theme-accent/[0.10] text-left text-xs font-medium text-theme-accent-strong flex items-center gap-1.5 transition-colors active:scale-[0.99]"
+                                >
+                                  <PencilLine className="w-3.5 h-3.5 shrink-0" />
+                                  <span>點此補上這張照片的紀念文字...</span>
+                                </button>
+                              )}
                             </div>
                           )}
 
@@ -570,7 +583,7 @@ export const BabyAlbumTab: React.FC<BabyAlbumTabProps> = ({
         babyBirthDate={profile.birthDate}
         onChangeIndex={setLightboxIndex}
         onClose={() => setLightboxIndex(null)}
-        onSaveNote={onSavePhotoNote}
+        onSaveNote={isViewer ? undefined : onSavePhotoNote}
         onEditingChange={setLightboxEditing}
       />
     </div>

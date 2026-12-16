@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Bell, Camera, Clock, Minus, Pill, Plus, Trash2, X } from 'lucide-react';
+import { useSwipeToDismiss } from '../hooks/useSwipeToDismiss';
 import {
   BabyGender,
   BabyProfile,
@@ -115,6 +116,8 @@ export const BabyProfileModal: React.FC<BabyProfileModalProps> = ({
     }
   }, [open]);
 
+  const swipe = useSwipeToDismiss({ open, onClose });
+
   if (!open) return null;
 
   const currentFeedingInterval = resolveFeedingInterval(
@@ -180,6 +183,7 @@ export const BabyProfileModal: React.FC<BabyProfileModalProps> = ({
   return (
     <div
       className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 backdrop-blur-xs"
+      style={swipe.backdropStyle}
       onClick={onClose}
     >
       <div
@@ -187,13 +191,20 @@ export const BabyProfileModal: React.FC<BabyProfileModalProps> = ({
         aria-modal="true"
         aria-label={editingBaby ? '編輯寶寶資料' : '新增寶寶檔案'}
         className="w-full max-w-md max-h-[92vh] flex flex-col rounded-t-3xl bg-theme-bg dark:bg-theme-card border-t border-x border-theme-border shadow-2xl overflow-hidden"
+        style={swipe.sheetStyle}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="pt-3 pb-1 flex justify-center shrink-0">
+        <div
+          {...swipe.headerTouchHandlers}
+          className="pt-3 pb-1.5 flex justify-center shrink-0 touch-none select-none cursor-grab active:cursor-grabbing"
+        >
           <div className="w-10 h-1.5 rounded-full bg-[#CBD5CE] dark:bg-[#49514C]" />
         </div>
 
-        <div className="px-5 py-2.5 flex items-center justify-between border-b border-theme-border shrink-0">
+        <div
+          {...swipe.headerTouchHandlers}
+          className="px-5 py-2.5 flex items-center justify-between border-b border-theme-border shrink-0 touch-none select-none"
+        >
           <h2 className="text-base font-bold text-theme-text">
             {editingBaby ? '編輯寶寶資料' : '新增寶寶檔案'}
           </h2>
@@ -207,7 +218,12 @@ export const BabyProfileModal: React.FC<BabyProfileModalProps> = ({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
+        <form
+          ref={swipe.scrollContainerRef}
+          {...swipe.contentTouchHandlers}
+          onSubmit={handleSubmit}
+          className="flex-1 overflow-y-auto px-5 py-4 space-y-4"
+        >
           {/* Avatar Upload & Auto Center-Crop */}
           <div className="flex flex-col items-center gap-2.5 py-1">
             <input

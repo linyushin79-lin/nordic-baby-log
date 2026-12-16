@@ -16,6 +16,8 @@ import {
   QuickTagCategory,
   SyncPayload,
   SyncStatus,
+  VaccineChecklistEntry,
+  VaccineChecklistMap,
   VaccineRecord,
   ViewDaysLimit,
 } from '../types/baby';
@@ -1150,6 +1152,7 @@ export function useBabyStore(options?: {
         updatedAt: new Date().toISOString(),
         isDemoData: inCloud ? false : true,
       };
+      dataRef.current = next;
       setData(next);
       persistData(next);
       if (inCloud) {
@@ -1357,16 +1360,65 @@ export function useBabyStore(options?: {
     [commitMutation, activeBaby.id]
   );
 
+  const updateVaccineChecklist = useCallback(
+    (milestoneId: string, entry: VaccineChecklistEntry) => {
+      const targetBabyId = activeBaby.id;
+      const stamped: VaccineChecklistEntry = {
+        ...entry,
+        updatedBy: entry.updatedBy || effectiveCaregiver,
+        updatedAt: new Date().toISOString(),
+      };
+      commitMutation((prev) => {
+        const list = prev.babies || [prev.profile];
+        const nextBabies = list.map((b) => {
+          if (b.id !== targetBabyId) return b;
+          const nextMap: VaccineChecklistMap = {
+            ...(prev.vaccineChecklists?.[targetBabyId] || {}),
+            ...(b.vaccineChecklists || {}),
+            [milestoneId]: stamped,
+          };
+          return { ...b, vaccineChecklists: nextMap };
+        });
+        const mergedTargetMap: VaccineChecklistMap =
+          nextBabies.find((b) => b.id === targetBabyId)?.vaccineChecklists || {
+            [milestoneId]: stamped,
+          };
+        return {
+          ...prev,
+          profile: nextBabies[0],
+          babies: nextBabies,
+          vaccineChecklists: {
+            ...(prev.vaccineChecklists || {}),
+            [targetBabyId]: mergedTargetMap,
+          },
+        };
+      });
+    },
+    [commitMutation, activeBaby.id, effectiveCaregiver]
+  );
+
   const upsertMedical = useCallback(
-    (record: MedicalRecord) => {
+    (record: MedicalRecord, syncedGrowth?: GrowthRecord) => {
       const tagged: MedicalRecord = { ...record, babyId: record.babyId || activeBaby.id };
+      const taggedGrowth: GrowthRecord | undefined = syncedGrowth
+        ? { ...syncedGrowth, babyId: syncedGrowth.babyId || activeBaby.id }
+        : undefined;
       commitMutation((prev) => {
         const exists = prev.medical.some((m) => m.id === tagged.id);
         const medical = exists
           ? prev.medical.map((m) => (m.id === tagged.id ? tagged : m))
           : [tagged, ...prev.medical];
         medical.sort((a, b) => b.date.localeCompare(a.date));
-        return { ...prev, medical };
+
+        if (!taggedGrowth) {
+          return { ...prev, medical };
+        }
+        const growthExists = prev.growth.some((g) => g.id === taggedGrowth.id);
+        const growth = growthExists
+          ? prev.growth.map((g) => (g.id === taggedGrowth.id ? taggedGrowth : g))
+          : [...prev.growth, taggedGrowth];
+        growth.sort((a, b) => a.date.localeCompare(b.date));
+        return { ...prev, medical, growth };
       });
     },
     [commitMutation, activeBaby.id]
@@ -1697,6 +1749,14 @@ export function useBabyStore(options?: {
   const activeBabySleep =
     activeSleep && (activeSleep.babyId || primaryBabyId) === activeBaby.id ? activeSleep : null;
 
+  const activeBabyVaccineChecklist: VaccineChecklistMap = useMemo(
+    () => ({
+      ...(data.vaccineChecklists?.[activeBaby.id] || {}),
+      ...(activeBaby.vaccineChecklists || {}),
+    }),
+    [data.vaccineChecklists, activeBaby.id, activeBaby.vaccineChecklists]
+  );
+
   return {
     data,
     babies,
@@ -1706,6 +1766,7 @@ export function useBabyStore(options?: {
     activeBabyLogs,
     activeBabyGrowth,
     activeBabyVaccines,
+    activeBabyVaccineChecklist,
     activeBabyMedical,
     activeHandover,
     gasUrl,
@@ -1739,6 +1800,7 @@ export function useBabyStore(options?: {
     upsertGrowth,
     deleteGrowth,
     updateVaccine,
+    updateVaccineChecklist,
     upsertMedical,
     deleteMedical,
     upsertMember,

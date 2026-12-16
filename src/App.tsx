@@ -5,6 +5,7 @@ import { BabyAlbumTab } from './components/BabyAlbumTab';
 import { BabyProfileModal } from './components/BabyProfileModal';
 import { BabySwitcherBar } from './components/BabySwitcherBar';
 import { BottomNav } from './components/BottomNav';
+import { ChristmasSnowfallOverlay } from './components/ChristmasDecor';
 import { DailyLogTab } from './components/DailyLogTab';
 import { DisabledAccessScreen } from './components/DisabledAccessScreen';
 import { FamilySyncTab } from './components/FamilySyncTab';
@@ -14,8 +15,11 @@ import { PhotoLightboxModal } from './components/PhotoLightboxModal';
 import { QuickEntrySheet } from './components/QuickEntrySheet';
 import { ThemePickerModal } from './components/ThemePickerModal';
 import { TopBar } from './components/TopBar';
+import { UpdatePromptBanner } from './components/UpdatePromptBanner';
 import { getDayThemeById, getNightThemeById } from './data/themes';
+import { useAppUpdate } from './hooks/useAppUpdate';
 import { useBabyStore } from './hooks/useBabyStore';
+import { useChristmasTheme } from './hooks/useChristmasTheme';
 import { useCollabNotify } from './hooks/useCollabNotify';
 import { useThemeMode } from './hooks/useThemeMode';
 import {
@@ -70,8 +74,12 @@ export default function App() {
 
   const [collabLightboxIndex, setCollabLightboxIndex] = useState<number | null>(null);
   const [isPhotoCaptionEditing, setIsPhotoCaptionEditing] = useState(false);
+  const [isWellBabyScheduleEditing, setIsWellBabyScheduleEditing] = useState(false);
+  const [snowBurstKey, setSnowBurstKey] = useState(0);
 
+  const christmas = useChristmasTheme();
   const collabNotify = useCollabNotify();
+  const appUpdate = useAppUpdate();
   const caregiverRef = useRef('媽媽');
 
   const { processPulledLogs, activeBanner, dismissBanner } = collabNotify;
@@ -86,7 +94,11 @@ export default function App() {
   );
 
   const isAnyEditModalOpen =
-    sheetOpen || babyModalOpen || memberModalOpen || isPhotoCaptionEditing;
+    sheetOpen ||
+    babyModalOpen ||
+    memberModalOpen ||
+    isPhotoCaptionEditing ||
+    isWellBabyScheduleEditing;
   const store = useBabyStore({
     pauseBackgroundSync: isAnyEditModalOpen,
     onCloudPullData: handleCloudPullData,
@@ -363,6 +375,11 @@ export default function App() {
     <div className="min-h-screen bg-theme-outer transition-colors duration-200">
       {/* Mobile-first centered app frame (max-w-md on desktop) */}
       <div className="max-w-md mx-auto min-h-screen bg-theme-bg text-theme-text sm:border-x sm:border-theme-border sm:shadow-[0_0_40px_rgba(47,62,54,0.08)] flex flex-col relative">
+        {/* Lightweight Pure-CSS Snowfall Overlay (pointer-events: none) */}
+        {christmas.isChristmasActive && (
+          <ChristmasSnowfallOverlay burstKey={snowBurstKey} />
+        )}
+
         {/* Top Floating Incoming Collaboration Notification Banner */}
         {collabNotify.activeBanner && (
           <div
@@ -441,6 +458,8 @@ export default function App() {
           babies={store.babies}
           activeBabyId={store.activeBaby.id}
           canManageBabies={store.currentRole === 'admin'}
+          isChristmasActive={christmas.isChristmasActive}
+          onTriggerSnowBurst={() => setSnowBurstKey((k) => k + 1)}
           onSelectBaby={(id) => {
             store.setActiveBabyId(id);
             const target = store.babies.find((b) => b.id === id);
@@ -479,6 +498,7 @@ export default function App() {
               minAllowedDateKey={store.minAllowedDateKey}
               viewDaysLimit={store.viewDaysLimit}
               activeSleep={store.activeSleep}
+              isChristmasActive={christmas.isChristmasActive}
               onSelectDate={setSelectedDateKey}
               onSaveHandoverNote={(next) => {
                 store.updateHandoverNote(next);
@@ -550,6 +570,7 @@ export default function App() {
               caregiver={store.caregiver}
               growth={store.activeBabyGrowth}
               vaccines={store.activeBabyVaccines}
+              vaccineChecklist={store.activeBabyVaccineChecklist}
               medical={store.activeBabyMedical}
               isDark={isDark}
               activeTheme={activeTheme}
@@ -564,9 +585,27 @@ export default function App() {
               onUpdateVaccine={(vac) => {
                 store.updateVaccine(vac);
               }}
-              onUpsertMedical={(rec) => {
-                store.upsertMedical(rec);
-                showToast('已儲存就醫與用藥紀錄');
+              onUpdateVaccineChecklist={(milestoneId, entry) => {
+                store.updateVaccineChecklist(milestoneId, entry);
+                showToast(
+                  entry.completed
+                    ? store.isCloudMode
+                      ? '已完成健兒門診／疫苗打卡並同步雲端'
+                      : '已完成健兒門診／疫苗打卡'
+                    : '已取消該項打卡紀錄'
+                );
+              }}
+              onCalendarDownloaded={(title) => {
+                showToast(`已下載「${title}」行事曆（.ics），點擊可加入行事曆`);
+              }}
+              onScheduleEditingChange={setIsWellBabyScheduleEditing}
+              onUpsertMedical={(rec, syncedGrowth) => {
+                store.upsertMedical(rec, syncedGrowth);
+                showToast(
+                  syncedGrowth
+                    ? '已儲存就醫紀錄並同步更新生長曲線'
+                    : '已儲存就醫與用藥紀錄'
+                );
               }}
               onDeleteMedical={(id) => {
                 store.deleteMedical(id);
@@ -667,6 +706,18 @@ export default function App() {
               onSetThemeMode={setThemeMode}
               onSelectDayTheme={handleSelectDayTheme}
               onSelectNightTheme={handleSelectNightTheme}
+              isChristmasActive={christmas.isChristmasActive}
+              isChristmasSeason={christmas.isChristmasSeason}
+              christmasPreference={christmas.preference}
+              onToggleChristmas={() => {
+                const nextOn = !christmas.isChristmasActive;
+                christmas.toggleChristmas();
+                showToast(nextOn ? '已開啟聖誕節限定裝飾' : '已關閉聖誕裝飾，恢復北歐原樣');
+              }}
+              onResetChristmasAuto={() => {
+                christmas.resetToAutoSchedule();
+                showToast('已恢復聖誕裝飾自動日期排程（12/16 – 1/1）');
+              }}
               onResetDemo={() => {
                 store.resetToDemoData();
                 collabNotify.resetWatermark([]);
@@ -680,6 +731,26 @@ export default function App() {
                 showToast(res.message);
                 return res;
               }}
+              appVersion={appUpdate.appVersion}
+              remoteVersion={appUpdate.remoteVersion}
+              hasAppUpdate={appUpdate.hasUpdate}
+              isCheckingUpdate={appUpdate.isChecking}
+              isUpdatingApp={appUpdate.isUpdating}
+              onCheckAppUpdate={async () => {
+                const res = await appUpdate.checkForUpdate({ manual: true });
+                if (res.status === 'update-available') {
+                  showToast(
+                    `偵測到新版本${res.remoteVersion ? ` (${res.remoteVersion})` : ''}，點選「立即更新」即可無痛升級`
+                  );
+                } else if (res.status === 'up-to-date') {
+                  showToast(`目前已是最新版本（${appUpdate.appVersion}）`);
+                } else if (res.status === 'offline') {
+                  showToast('目前處於離線狀態，無法檢查新版本');
+                } else {
+                  showToast('暫時無法檢查更新，請稍後再試');
+                }
+              }}
+              onApplyAppUpdate={() => void appUpdate.applyUpdate()}
             />
           )}
 
@@ -689,8 +760,18 @@ export default function App() {
           </footer>
         </main>
 
+        {/* Warm Floating PWA Update Prompt Banner */}
+        <UpdatePromptBanner
+          visible={appUpdate.showUpdateBanner}
+          remoteVersion={appUpdate.remoteVersion}
+          isUpdating={appUpdate.isUpdating}
+          onUpdateNow={() => void appUpdate.applyUpdate()}
+          onDismiss={appUpdate.dismissBanner}
+        />
+
         <BottomNav
           activeTab={activeTab}
+          isChristmasActive={christmas.isChristmasActive}
           onChange={(nextTab) => {
             if (nextTab === activeTab) {
               scrollPageToTop();

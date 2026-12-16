@@ -50,6 +50,11 @@ import {
 } from '../utils/formatters';
 import { handleDriveImageError, resolveLogPhotoUrl } from '../utils/imageCompress';
 import { extractPhotoEntries } from '../utils/photoEntries';
+import {
+  CandyCaneSvg,
+  ChristmasStockingSvg,
+  HollyBellSvg,
+} from './ChristmasDecor';
 import { DateNavigatorBar } from './DateNavigatorBar';
 import { HandoverPinCard } from './HandoverPinCard';
 import {
@@ -72,6 +77,7 @@ interface DailyLogTabProps {
   minAllowedDateKey?: string | null;
   viewDaysLimit?: ViewDaysLimit;
   activeSleep: ActiveSleepSession | null;
+  isChristmasActive?: boolean;
   onSelectDate: (dateKey: string) => void;
   onSaveHandoverNote: (nextNote: string) => void;
   onSaveFeedReminderSettings: (patch: ReminderSettingsPatch) => void;
@@ -319,6 +325,7 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
   minAllowedDateKey,
   viewDaysLimit,
   activeSleep,
+  isChristmasActive = false,
   onSelectDate,
   onSaveHandoverNote,
   onSaveFeedReminderSettings,
@@ -1066,6 +1073,7 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
         note={handoverNote}
         updatedBy={handoverNoteUpdatedBy}
         updatedAt={handoverNoteUpdatedAt}
+        isChristmasActive={isChristmasActive}
         onSave={onSaveHandoverNote}
       />
 
@@ -1458,8 +1466,16 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
                           {badge}
                         </span>
                       )}
-                      <div className={`w-8 h-8 rounded-xl flex items-center justify-center ${tint} ${accent}`}>
+                      <div className={`relative w-8 h-8 rounded-xl flex items-center justify-center ${tint} ${accent}`}>
                         <Icon className="w-[18px] h-[18px]" />
+                        {isChristmasActive && !isReordering && type === 'milk' && (
+                          <CandyCaneSvg className="w-[15px] h-[15px] absolute -top-1.5 -right-1.5 rotate-[10deg] drop-shadow-xs" />
+                        )}
+                        {isChristmasActive &&
+                          !isReordering &&
+                          (type === 'diaper' || type === 'bath') && (
+                            <ChristmasStockingSvg className="w-[15px] h-[15px] absolute -top-1.5 -right-1.5 rotate-[8deg] drop-shadow-xs" />
+                          )}
                       </div>
                       <span className="text-[11px] font-semibold text-theme-text whitespace-nowrap">
                         {label}
@@ -1579,9 +1595,10 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
       {/* 5. Timeline & Copy 24h Handover Summary */}
       <section className="space-y-2.5">
         <div className="flex items-center justify-between gap-2">
-          <div className="text-xs font-bold text-theme-text">
-            {isViewingToday ? '今日時間軸' : `${selectedDateKey} 時間軸`}
-            <span className="ml-1.5 font-normal font-num text-theme-muted">
+          <div className="flex items-center gap-1.5 text-xs font-bold text-theme-text">
+            <span>{isViewingToday ? '今日時間軸' : `${selectedDateKey} 時間軸`}</span>
+            {isChristmasActive && <HollyBellSvg className="w-5 h-4 -my-0.5" />}
+            <span className="font-normal font-num text-theme-muted">
               ({selectedDayLogs.length} 筆 · 點擊編輯)
             </span>
           </div>

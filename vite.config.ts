@@ -5,13 +5,65 @@ import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
+function createBuildVersionMeta() {
+  const now = new Date();
+  // Format version date in Taiwan time (Asia/Taipei, UTC+8): e.g. 2026.12.16
+  const taipeiMs = now.getTime() + 8 * 60 * 60 * 1000;
+  const taipei = new Date(taipeiMs);
+  const y = taipei.getUTCFullYear();
+  const m = String(taipei.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(taipei.getUTCDate()).padStart(2, '0');
+  const version = `${y}.${m}.${d}`;
+  const buildTime = now.toISOString();
+  const buildId = `${version}-${now.getTime()}`;
+  return { version, buildId, buildTime };
+}
+
 export default defineConfig(() => {
+  const versionMeta = createBuildVersionMeta();
+  const versionJsonPayload = `${JSON.stringify(versionMeta, null, 2)}\n`;
+
   return {
+    define: {
+      __APP_VERSION__: JSON.stringify(versionMeta.version),
+      __APP_BUILD_TIME__: JSON.stringify(versionMeta.buildTime),
+      __APP_BUILD_ID__: JSON.stringify(versionMeta.buildId),
+    },
     plugins: [
       react(),
       tailwindcss(),
+      {
+        name: 'emit-app-version',
+        buildStart(): void {
+          const publicDir = path.resolve(__dirname, 'public');
+          if (fs.existsSync(publicDir)) {
+            fs.writeFileSync(path.join(publicDir, 'version.json'), versionJsonPayload, 'utf-8');
+          }
+        },
+        configureServer(server): void {
+          server.middlewares.use((req, res, next) => {
+            const urlPath = (req.url || '').split('?')[0];
+            if (urlPath === '/version.json') {
+              res.setHeader('Content-Type', 'application/json; charset=utf-8');
+              res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+              res.setHeader('Pragma', 'no-cache');
+              res.setHeader('Expires', '0');
+              res.end(versionJsonPayload);
+              return;
+            }
+            next();
+          });
+        },
+        closeBundle(error?: Error): void {
+          if (error) return;
+          const distDir = path.resolve(__dirname, 'dist');
+          if (fs.existsSync(distDir)) {
+            fs.writeFileSync(path.join(distDir, 'version.json'), versionJsonPayload, 'utf-8');
+          }
+        },
+      },
       VitePWA({
-        registerType: 'autoUpdate',
+        registerType: 'prompt',
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
           id: '/',
@@ -45,9 +97,16 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          cleanupOutdatedCaches: true,
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globIgnores: ['**/version.json'],
+          navigateFallbackDenylist: [/^\/api\//, /^\/version\.json/],
           runtimeCaching: [
+            {
+              urlPattern: /\/version\.json(\?.*)?$/i,
+              handler: 'NetworkOnly',
+            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',

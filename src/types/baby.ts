@@ -188,7 +188,9 @@ export interface GrowthRecord {
   weightKg?: number;
   heightCm?: number;
   headCm?: number;
+  chestCm?: number;
   note?: string;
+  linkedMedicalId?: string;
 }
 
 export interface VaccineRecord {
@@ -205,6 +207,16 @@ export interface VaccineRecord {
   note?: string;
 }
 
+export interface VaccineChecklistEntry {
+  completed: boolean;
+  completedDate?: string; // YYYY-MM-DD
+  note?: string;
+  updatedBy?: string;
+  updatedAt?: string;
+}
+
+export type VaccineChecklistMap = Record<string, VaccineChecklistEntry>;
+
 export interface MedicalRecord {
   id: string;
   babyId?: string;
@@ -215,6 +227,11 @@ export interface MedicalRecord {
   medication?: string;
   note?: string;
   caregiver: string;
+  weightKg?: number;
+  heightCm?: number;
+  headCm?: number;
+  chestCm?: number;
+  linkedGrowthId?: string;
 }
 
 export interface SupplementReminderItem {
@@ -244,6 +261,7 @@ export interface BabyProfile {
   supplementReminders?: Record<string, SupplementReminderItem>;
   tempReminder?: TempReminderConfig;
   dailyMilkTargetMl: number;
+  vaccineChecklists?: VaccineChecklistMap;
 }
 
 export interface HandoverNoteEntry {
@@ -265,6 +283,7 @@ export interface SyncPayload {
   growth: GrowthRecord[];
   vaccines: VaccineRecord[]; // Primary baby fallback
   vaccinesByBaby?: Record<string, VaccineRecord[]>;
+  vaccineChecklists?: Record<string, VaccineChecklistMap>;
   medical: MedicalRecord[];
   updatedAt: string;
   isDemoData?: boolean; // Marks local Demo Mode dataset

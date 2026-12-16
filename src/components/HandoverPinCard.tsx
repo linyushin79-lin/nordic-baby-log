@@ -1,11 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { Check, Pencil, Pin, X } from 'lucide-react';
 import { formatTimeHM } from '../utils/formatters';
+import { HollyBellSvg } from './ChristmasDecor';
 
 interface HandoverPinCardProps {
   note: string;
   updatedBy?: string;
   updatedAt?: string;
+  isChristmasActive?: boolean;
   onSave: (nextNote: string) => void;
 }
 
@@ -13,6 +15,7 @@ export const HandoverPinCard: React.FC<HandoverPinCardProps> = ({
   note,
   updatedBy,
   updatedAt,
+  isChristmasActive = false,
   onSave,
 }) => {
   const [editing, setEditing] = useState(false);
@@ -36,6 +39,7 @@ export const HandoverPinCard: React.FC<HandoverPinCardProps> = ({
         <div className="flex items-center gap-1.5 text-xs font-bold text-[#9C6635] dark:text-[#DFAC7C]">
           <Pin className="w-3.5 h-3.5 rotate-45 shrink-0" />
           <span>交接叮嚀</span>
+          {isChristmasActive && <HollyBellSvg className="w-5 h-4 -my-0.5" />}
           {updatedBy && (
             <span className="font-normal text-[11px] text-[#8A7A68] dark:text-[#A59D92] font-num">
               · {updatedBy}

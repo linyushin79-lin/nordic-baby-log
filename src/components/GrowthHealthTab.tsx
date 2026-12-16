@@ -10,7 +10,10 @@ import {
 } from 'recharts';
 import {
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Circle,
+  Pencil,
   Plus,
   Ruler,
   Stethoscope,
@@ -20,25 +23,45 @@ import {
 } from 'lucide-react';
 import { ThemePalette } from '../data/themes';
 import {
+  getStageBounds,
+  GrowthAgeStage,
   GrowthMetricKey,
   interpolatePercentileAtMonth,
+  interpolateStandardPointAtMonth,
   WHO_GROWTH_DATA,
 } from '../data/whoStandards';
-import { BabyGender, BabyProfile, GrowthRecord, MedicalRecord, VaccineRecord } from '../types/baby';
-import { calculateAgeMonthsAtDate, toLocalDateKey } from '../utils/formatters';
+import {
+  BabyGender,
+  BabyProfile,
+  GrowthRecord,
+  MedicalRecord,
+  VaccineChecklistEntry,
+  VaccineChecklistMap,
+  VaccineRecord,
+} from '../types/baby';
+import {
+  calculateAgeMonthsAtDate,
+  calculateBabyAge,
+  toLocalDateKey,
+} from '../utils/formatters';
+import { WellBabyScheduleCard } from './WellBabyScheduleCard';
 
 interface GrowthHealthTabProps {
   profile: BabyProfile;
   caregiver: string;
   growth: GrowthRecord[];
   vaccines: VaccineRecord[];
+  vaccineChecklist: VaccineChecklistMap;
   medical: MedicalRecord[];
   isDark: boolean;
   activeTheme: ThemePalette;
   onUpsertGrowth: (record: GrowthRecord) => void;
   onDeleteGrowth: (id: string) => void;
   onUpdateVaccine: (vaccine: VaccineRecord) => void;
-  onUpsertMedical: (record: MedicalRecord) => void;
+  onUpdateVaccineChecklist: (milestoneId: string, entry: VaccineChecklistEntry) => void;
+  onCalendarDownloaded?: (itemTitle: string) => void;
+  onScheduleEditingChange?: (isEditing: boolean) => void;
+  onUpsertMedical: (record: MedicalRecord, syncedGrowth?: GrowthRecord) => void;
   onDeleteMedical: (id: string) => void;
 }
 
@@ -48,21 +71,47 @@ const METRIC_META: Record<GrowthMetricKey, { label: string; unit: string }> = {
   headCm: { label: '頭圍', unit: 'cm' },
 };
 
+function sanitizeDecimalInput(raw: string): string {
+  const cleaned = raw.replace(/[^0-9.]/g, '');
+  const parts = cleaned.split('.');
+  return parts.length <= 2 ? cleaned : `${parts[0]}.${parts.slice(1).join('')}`;
+}
+
+function parseOptionalPositiveNumber(raw: string): number | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const n = Number(trimmed);
+  if (!Number.isFinite(n) || n <= 0) return undefined;
+  return Math.round(n * 1000) / 1000;
+}
+
+function getDefaultAgeStage(birthDate: string): GrowthAgeStage {
+  const age = calculateBabyAge(birthDate);
+  return age.monthsFloat >= 12 ? '12-24' : '0-12';
+}
+
 export const GrowthHealthTab: React.FC<GrowthHealthTabProps> = ({
   profile,
   caregiver,
   growth,
   vaccines,
+  vaccineChecklist,
   medical,
   isDark,
   activeTheme,
   onUpsertGrowth,
   onDeleteGrowth,
   onUpdateVaccine,
+  onUpdateVaccineChecklist,
+  onCalendarDownloaded,
+  onScheduleEditingChange,
   onUpsertMedical,
   onDeleteMedical,
 }) => {
   const [metric, setMetric] = useState<GrowthMetricKey>('weightKg');
+  const [ageStage, setAgeStage] = useState<GrowthAgeStage>(() =>
+    getDefaultAgeStage(profile.birthDate)
+  );
   const [standardGender, setStandardGender] = useState<BabyGender>(() =>
     profile.gender === 'boy' ? 'boy' : 'girl'
   );
@@ -70,31 +119,46 @@ export const GrowthHealthTab: React.FC<GrowthHealthTabProps> = ({
 
   useEffect(() => {
     setStandardGender(profile.gender === 'boy' ? 'boy' : 'girl');
-  }, [profile.id, profile.gender]);
+    setAgeStage(getDefaultAgeStage(profile.birthDate));
+  }, [profile.id, profile.gender, profile.birthDate]);
 
-  // Growth form state
+  // Growth form state (all numeric fields stored as string during editing)
   const [showGrowthForm, setShowGrowthForm] = useState(false);
   const [gDate, setGDate] = useState(() => toLocalDateKey(new Date()));
   const [gWeight, setGWeight] = useState('');
   const [gHeight, setGHeight] = useState('');
   const [gHead, setGHead] = useState('');
+  const [gChest, setGChest] = useState('');
   const [gNote, setGNote] = useState('');
 
   // Vaccine inline detail editor
   const [expandedVacId, setExpandedVacId] = useState<string | null>(null);
 
-  // Medical form state
+  // Medical form state (supports both create & edit + synced well-baby measurements)
   const [showMedForm, setShowMedForm] = useState(false);
+  const [editingMedicalId, setEditingMedicalId] = useState<string | null>(null);
+  const [editingLinkedGrowthId, setEditingLinkedGrowthId] = useState<string | undefined>(undefined);
   const [mDate, setMDate] = useState(() => toLocalDateKey(new Date()));
   const [mTitle, setMTitle] = useState('');
   const [mClinic, setMClinic] = useState('');
   const [mTemp, setMTemp] = useState('');
   const [mMedication, setMMedication] = useState('');
   const [mNote, setMNote] = useState('');
+  const [showMedMeasurements, setShowMedMeasurements] = useState(true);
+  const [mWeight, setMWeight] = useState('');
+  const [mHeight, setMHeight] = useState('');
+  const [mHead, setMHead] = useState('');
+  const [mChest, setMChest] = useState('');
 
-  // Merge WHO percentile reference points (0-12 months) with baby's actual measurements
+  const stageBounds = useMemo(() => getStageBounds(ageStage), [ageStage]);
+
+  // Merge Taiwan MOHW/WHO percentile reference points for active stage with baby's measurements in range
   const chartData = useMemo(() => {
-    const standard = WHO_GROWTH_DATA[standardGender][metric];
+    const { minMonth, maxMonth } = stageBounds;
+    const standard = WHO_GROWTH_DATA[standardGender][metric].filter(
+      (pt) => pt.month >= minMonth && pt.month <= maxMonth
+    );
+
     const rows: Array<{
       month: number;
       p3?: number;
@@ -109,24 +173,17 @@ export const GrowthHealthTab: React.FC<GrowthHealthTabProps> = ({
     growth.forEach((rec) => {
       const val = rec[metric];
       if (val === undefined || Number.isNaN(val)) return;
-      const ageM = Math.min(12, Math.max(0, calculateAgeMonthsAtDate(profile.birthDate, rec.date)));
+      const ageM = calculateAgeMonthsAtDate(profile.birthDate, rec.date);
+      if (ageM < minMonth || ageM > maxMonth) return;
+
       const existing = rows.find((r) => Math.abs(r.month - ageM) < 0.05);
       if (existing) {
         existing.babyVal = val;
         existing.recordDate = rec.date;
       } else {
-        // Interpolate WHO lines at fractional month so tooltips stay informative
-        const lo = Math.floor(ageM);
-        const hi = Math.min(12, Math.ceil(ageM));
-        const t = hi === lo ? 0 : (ageM - lo) / (hi - lo);
-        const lerp = (a: number, b: number) => Math.round((a + (b - a) * t) * 100) / 100;
+        const interp = interpolateStandardPointAtMonth(standardGender, metric, ageM);
         rows.push({
-          month: ageM,
-          p3: lerp(standard[lo].p3, standard[hi].p3),
-          p15: lerp(standard[lo].p15, standard[hi].p15),
-          p50: lerp(standard[lo].p50, standard[hi].p50),
-          p85: lerp(standard[lo].p85, standard[hi].p85),
-          p97: lerp(standard[lo].p97, standard[hi].p97),
+          ...interp,
           babyVal: val,
           recordDate: rec.date,
         });
@@ -135,7 +192,17 @@ export const GrowthHealthTab: React.FC<GrowthHealthTabProps> = ({
 
     rows.sort((a, b) => a.month - b.month);
     return rows;
-  }, [standardGender, profile.birthDate, metric, growth]);
+  }, [standardGender, profile.birthDate, metric, growth, stageBounds]);
+
+  const stageMeasurementCount = useMemo(() => {
+    const { minMonth, maxMonth } = stageBounds;
+    return growth.filter((rec) => {
+      const val = rec[metric];
+      if (val === undefined || Number.isNaN(val)) return false;
+      const ageM = calculateAgeMonthsAtDate(profile.birthDate, rec.date);
+      return ageM >= minMonth && ageM <= maxMonth;
+    }).length;
+  }, [growth, metric, profile.birthDate, stageBounds]);
 
   const latestMetricSummary = useMemo(() => {
     const valid = growth.filter((g) => g[metric] !== undefined);
@@ -160,30 +227,101 @@ export const GrowthHealthTab: React.FC<GrowthHealthTabProps> = ({
 
   const handleSaveGrowth = (e: React.FormEvent) => {
     e.preventDefault();
-    const w = gWeight ? Number(gWeight) : undefined;
-    const h = gHeight ? Number(gHeight) : undefined;
-    const hd = gHead ? Number(gHead) : undefined;
-    if (w === undefined && h === undefined && hd === undefined) return;
+    const w = parseOptionalPositiveNumber(gWeight);
+    const h = parseOptionalPositiveNumber(gHeight);
+    const hd = parseOptionalPositiveNumber(gHead);
+    const ch = parseOptionalPositiveNumber(gChest);
+    if (w === undefined && h === undefined && hd === undefined && ch === undefined) return;
     onUpsertGrowth({
       id: `gr-${Date.now()}`,
       date: gDate,
       weightKg: w,
       heightCm: h,
       headCm: hd,
+      chestCm: ch,
       note: gNote.trim() || undefined,
     });
     setGWeight('');
     setGHeight('');
     setGHead('');
+    setGChest('');
     setGNote('');
     setShowGrowthForm(false);
+  };
+
+  const resetMedForm = () => {
+    setEditingMedicalId(null);
+    setEditingLinkedGrowthId(undefined);
+    setMDate(toLocalDateKey(new Date()));
+    setMTitle('');
+    setMClinic('');
+    setMTemp('');
+    setMMedication('');
+    setMNote('');
+    setMWeight('');
+    setMHeight('');
+    setMHead('');
+    setMChest('');
+    setShowMedMeasurements(true);
+    setShowMedForm(false);
+  };
+
+  const openNewMedicalForm = () => {
+    if (showMedForm && !editingMedicalId) {
+      resetMedForm();
+      return;
+    }
+    setEditingMedicalId(null);
+    setEditingLinkedGrowthId(undefined);
+    setMDate(toLocalDateKey(new Date()));
+    setMTitle('');
+    setMClinic('');
+    setMTemp('');
+    setMMedication('');
+    setMNote('');
+    setMWeight('');
+    setMHeight('');
+    setMHead('');
+    setMChest('');
+    setShowMedMeasurements(true);
+    setShowMedForm(true);
+  };
+
+  const openEditMedicalForm = (rec: MedicalRecord) => {
+    setEditingMedicalId(rec.id);
+    setEditingLinkedGrowthId(rec.linkedGrowthId);
+    setMDate(rec.date || toLocalDateKey(new Date()));
+    setMTitle(rec.title || '');
+    setMClinic(rec.clinic || '');
+    setMTemp(rec.temperature || '');
+    setMMedication(rec.medication || '');
+    setMNote(rec.note || '');
+    setMWeight(rec.weightKg !== undefined ? String(rec.weightKg) : '');
+    setMHeight(rec.heightCm !== undefined ? String(rec.heightCm) : '');
+    setMHead(rec.headCm !== undefined ? String(rec.headCm) : '');
+    setMChest(rec.chestCm !== undefined ? String(rec.chestCm) : '');
+    setShowMedMeasurements(true);
+    setShowMedForm(true);
   };
 
   const handleSaveMedical = (e: React.FormEvent) => {
     e.preventDefault();
     if (!mTitle.trim()) return;
-    onUpsertMedical({
-      id: `med-${Date.now()}`,
+
+    const w = parseOptionalPositiveNumber(mWeight);
+    const h = parseOptionalPositiveNumber(mHeight);
+    const hd = parseOptionalPositiveNumber(mHead);
+    const ch = parseOptionalPositiveNumber(mChest);
+    const hasAnyMeasurement =
+      w !== undefined || h !== undefined || hd !== undefined || ch !== undefined;
+
+    const medId = editingMedicalId || `med-${Date.now()}`;
+    const linkedGrowthId = hasAnyMeasurement
+      ? editingLinkedGrowthId || `gr-${medId}`
+      : editingLinkedGrowthId;
+
+    const medRecord: MedicalRecord = {
+      id: medId,
       date: mDate,
       title: mTitle.trim(),
       clinic: mClinic.trim() || undefined,
@@ -191,24 +329,39 @@ export const GrowthHealthTab: React.FC<GrowthHealthTabProps> = ({
       medication: mMedication.trim() || undefined,
       note: mNote.trim() || undefined,
       caregiver,
-    });
-    setMTitle('');
-    setMClinic('');
-    setMTemp('');
-    setMMedication('');
-    setMNote('');
-    setShowMedForm(false);
+      weightKg: w,
+      heightCm: h,
+      headCm: hd,
+      chestCm: ch,
+      linkedGrowthId,
+    };
+
+    const syncedGrowth: GrowthRecord | undefined = hasAnyMeasurement
+      ? {
+          id: linkedGrowthId!,
+          date: mDate,
+          weightKg: w,
+          heightCm: h,
+          headCm: hd,
+          chestCm: ch,
+          note: `${mTitle.trim()}${mClinic.trim() ? `（${mClinic.trim()}）` : ''}`,
+          linkedMedicalId: medId,
+        }
+      : undefined;
+
+    onUpsertMedical(medRecord, syncedGrowth);
+    resetMedForm();
   };
 
   return (
     <div className="px-4 py-4 space-y-5">
-      {/* Section 1: WHO / MOHW Growth Curve */}
+      {/* Section 1: Taiwan MOHW / WHO Growth Curve (0-12m & 12-24m) */}
       <section className="rounded-2xl bg-theme-card border border-theme-border p-4 space-y-3.5">
         <div className="flex items-start justify-between gap-2">
           <div>
             <div className="flex items-center gap-1.5 text-sm font-bold text-theme-text">
               <Ruler className="w-4 h-4 text-[#D68C7C]" />
-              <span>WHO / 衛福部生長曲線（0–12 個月）</span>
+              <span>衛福部生長曲線（{stageBounds.rangeLabel}）</span>
             </div>
             <div className="text-xs text-theme-muted mt-0.5">
               目前套用：{standardGender === 'girl' ? '女寶曲線' : '男寶曲線'} · 3% / 15% / 50% / 85% / 97%
@@ -225,7 +378,36 @@ export const GrowthHealthTab: React.FC<GrowthHealthTabProps> = ({
           </button>
         </div>
 
-        {/* Reference Standard Toggle Capsule (👧 女寶標準 / 👦 男寶標準) */}
+        {/* Age Stage Segmented Control: 0–12m (0–1 歲) vs 12–24m (1–2 歲) */}
+        <div
+          role="tablist"
+          aria-label="生長曲線月齡階段切換"
+          className="grid grid-cols-2 gap-1 p-1 rounded-full bg-theme-soft border border-theme-border"
+        >
+          {(
+            [
+              { key: '0-12', label: '0–12 個月（0–1 歲）' },
+              { key: '12-24', label: '12–24 個月（1–2 歲）' },
+            ] as const
+          ).map((opt) => (
+            <button
+              key={opt.key}
+              type="button"
+              role="tab"
+              aria-selected={ageStage === opt.key}
+              onClick={() => setAgeStage(opt.key)}
+              className={`min-h-[36px] px-2 rounded-full text-xs font-semibold transition-all whitespace-nowrap ${
+                ageStage === opt.key
+                  ? 'bg-theme-card text-theme-text shadow-xs border border-theme-border'
+                  : 'text-theme-muted hover:text-theme-text'
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Reference Standard Gender Toggle Capsule */}
         <div className="flex items-center justify-between gap-2">
           <span className="text-[11px] font-medium text-theme-muted">
             參考標準切換
@@ -233,8 +415,8 @@ export const GrowthHealthTab: React.FC<GrowthHealthTabProps> = ({
           <div className="inline-flex items-center gap-1 p-1 rounded-full bg-theme-soft border border-theme-border">
             {(
               [
-                { key: 'girl', label: '👧 女寶標準' },
-                { key: 'boy', label: '👦 男寶標準' },
+                { key: 'girl', label: '女寶標準' },
+                { key: 'boy', label: '男寶標準' },
               ] as const
             ).map((opt) => (
               <button
@@ -299,20 +481,16 @@ export const GrowthHealthTab: React.FC<GrowthHealthTabProps> = ({
                 <input
                   type="text"
                   inputMode="decimal"
-                  placeholder="例如 3.505"
+                  placeholder="例如 4.35"
                   value={gWeight}
-                  onChange={(e) => {
-                    const cleaned = e.target.value.replace(/[^0-9.]/g, '');
-                    const parts = cleaned.split('.');
-                    setGWeight(parts.length <= 2 ? cleaned : `${parts[0]}.${parts.slice(1).join('')}`);
-                  }}
+                  onChange={(e) => setGWeight(sanitizeDecimalInput(e.target.value))}
                   onBlur={() => {
                     if (!gWeight.trim()) return;
                     const parsed = Number(gWeight);
-                    if (Number.isNaN(parsed)) {
+                    if (Number.isNaN(parsed) || parsed <= 0) {
                       setGWeight('');
                     } else {
-                      setGWeight(String(Math.max(1, Math.min(20, parsed))));
+                      setGWeight(String(Math.max(1, Math.min(25, parsed))));
                     }
                   }}
                   className="w-full min-h-[40px] px-3 rounded-xl bg-theme-card border border-theme-border text-sm font-num"
@@ -327,18 +505,14 @@ export const GrowthHealthTab: React.FC<GrowthHealthTabProps> = ({
                   inputMode="decimal"
                   placeholder="例如 59.0"
                   value={gHeight}
-                  onChange={(e) => {
-                    const cleaned = e.target.value.replace(/[^0-9.]/g, '');
-                    const parts = cleaned.split('.');
-                    setGHeight(parts.length <= 2 ? cleaned : `${parts[0]}.${parts.slice(1).join('')}`);
-                  }}
+                  onChange={(e) => setGHeight(sanitizeDecimalInput(e.target.value))}
                   onBlur={() => {
                     if (!gHeight.trim()) return;
                     const parsed = Number(gHeight);
-                    if (Number.isNaN(parsed)) {
+                    if (Number.isNaN(parsed) || parsed <= 0) {
                       setGHeight('');
                     } else {
-                      setGHeight(String(Math.max(35, Math.min(100, parsed))));
+                      setGHeight(String(Math.max(35, Math.min(120, parsed))));
                     }
                   }}
                   className="w-full min-h-[40px] px-3 rounded-xl bg-theme-card border border-theme-border text-sm font-num"
@@ -353,15 +527,11 @@ export const GrowthHealthTab: React.FC<GrowthHealthTabProps> = ({
                   inputMode="decimal"
                   placeholder="例如 39.5"
                   value={gHead}
-                  onChange={(e) => {
-                    const cleaned = e.target.value.replace(/[^0-9.]/g, '');
-                    const parts = cleaned.split('.');
-                    setGHead(parts.length <= 2 ? cleaned : `${parts[0]}.${parts.slice(1).join('')}`);
-                  }}
+                  onChange={(e) => setGHead(sanitizeDecimalInput(e.target.value))}
                   onBlur={() => {
                     if (!gHead.trim()) return;
                     const parsed = Number(gHead);
-                    if (Number.isNaN(parsed)) {
+                    if (Number.isNaN(parsed) || parsed <= 0) {
                       setGHead('');
                     } else {
                       setGHead(String(Math.max(25, Math.min(60, parsed))));
@@ -371,6 +541,28 @@ export const GrowthHealthTab: React.FC<GrowthHealthTabProps> = ({
                 />
               </div>
               <div>
+                <label className="block text-[11px] font-medium text-theme-muted mb-1">
+                  胸圍 (cm)
+                </label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  placeholder="例如 36.0"
+                  value={gChest}
+                  onChange={(e) => setGChest(sanitizeDecimalInput(e.target.value))}
+                  onBlur={() => {
+                    if (!gChest.trim()) return;
+                    const parsed = Number(gChest);
+                    if (Number.isNaN(parsed) || parsed <= 0) {
+                      setGChest('');
+                    } else {
+                      setGChest(String(Math.max(20, Math.min(70, parsed))));
+                    }
+                  }}
+                  className="w-full min-h-[40px] px-3 rounded-xl bg-theme-card border border-theme-border text-sm font-num"
+                />
+              </div>
+              <div className="col-span-2">
                 <label className="block text-[11px] font-medium text-theme-muted mb-1">
                   備註（選填）
                 </label>
@@ -394,11 +586,11 @@ export const GrowthHealthTab: React.FC<GrowthHealthTabProps> = ({
 
         {/* Latest Percentile Readout */}
         {latestMetricSummary && (
-          <div className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-theme-bg text-xs">
-            <div className="text-theme-muted">
+          <div className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-theme-bg text-xs gap-2">
+            <div className="text-theme-muted truncate">
               最新{METRIC_META[metric].label}（{latestMetricSummary.date}）
             </div>
-            <div className="font-num font-semibold text-theme-text">
+            <div className="font-num font-semibold text-theme-text whitespace-nowrap shrink-0">
               <span className="text-[#D68C7C] dark:text-[#D99586] mr-1.5">
                 {latestMetricSummary.val} {METRIC_META[metric].unit}
               </span>
@@ -407,64 +599,113 @@ export const GrowthHealthTab: React.FC<GrowthHealthTabProps> = ({
           </div>
         )}
 
-        {/* WHO Percentile ComposedChart */}
-        <div className="h-[240px] w-full">
-          <ResponsiveContainer width="100%" height="100%">
-            <ComposedChart data={chartData} margin={{ top: 10, right: 12, left: -16, bottom: 4 }}>
-              <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
-              <XAxis
-                dataKey="month"
-                type="number"
-                domain={[0, 12]}
-                ticks={[0, 2, 4, 6, 8, 10, 12]}
-                tickFormatter={(v) => `${v}m`}
-                tick={{ fontSize: 11, fill: axisColor }}
-                axisLine={false}
-                tickLine={false}
-              />
-              <YAxis
-                domain={['auto', 'auto']}
-                tick={{ fontSize: 11, fill: axisColor }}
-                axisLine={false}
-                tickLine={false}
-              />
-              <Tooltip
-                contentStyle={{
-                  backgroundColor: activeTheme.card,
-                  borderColor: activeTheme.border,
-                  borderRadius: '14px',
-                  fontSize: '12px',
-                  color: activeTheme.text,
-                }}
-                labelFormatter={(label) => `${label} 個月`}
-                formatter={(value: unknown, name: unknown) => {
-                  const labels: Record<string, string> = {
-                    p97: '97%',
-                    p85: '85%',
-                    p50: '50% 中位數',
-                    p15: '15%',
-                    p3: '3%',
-                    babyVal: `${profile.name}量測`,
-                  };
-                  return [`${value} ${METRIC_META[metric].unit}`, labels[String(name)] || String(name)];
-                }}
-              />
-              <Line type="monotone" dataKey="p97" stroke={curveMuted} strokeWidth={1} strokeDasharray="3 3" dot={false} isAnimationActive={false} />
-              <Line type="monotone" dataKey="p85" stroke={curveMuted} strokeWidth={1.1} dot={false} isAnimationActive={false} />
-              <Line type="monotone" dataKey="p50" stroke={curveMid} strokeWidth={1.6} strokeDasharray="5 3" dot={false} isAnimationActive={false} />
-              <Line type="monotone" dataKey="p15" stroke={curveMuted} strokeWidth={1.1} dot={false} isAnimationActive={false} />
-              <Line type="monotone" dataKey="p3" stroke={curveMuted} strokeWidth={1} strokeDasharray="3 3" dot={false} isAnimationActive={false} />
-              <Line
-                type="monotone"
-                dataKey="babyVal"
-                stroke={babyLineColor}
-                strokeWidth={2.8}
-                connectNulls
-                dot={{ r: 5, fill: babyLineColor, stroke: activeTheme.card, strokeWidth: 2 }}
-                activeDot={{ r: 6.5 }}
-              />
-            </ComposedChart>
-          </ResponsiveContainer>
+        {/* MOHW / WHO Percentile ComposedChart */}
+        <div className="space-y-1.5">
+          <div className="h-[240px] w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <ComposedChart data={chartData} margin={{ top: 10, right: 12, left: -16, bottom: 4 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
+                <XAxis
+                  dataKey="month"
+                  type="number"
+                  domain={[stageBounds.minMonth, stageBounds.maxMonth]}
+                  ticks={stageBounds.ticks}
+                  tickFormatter={(v) => `${v}m`}
+                  tick={{ fontSize: 11, fill: axisColor }}
+                  axisLine={false}
+                  tickLine={false}
+                />
+                <YAxis
+                  domain={['auto', 'auto']}
+                  tick={{ fontSize: 11, fill: axisColor }}
+                  axisLine={false}
+                  tickLine={false}
+                />
+                <Tooltip
+                  contentStyle={{
+                    backgroundColor: activeTheme.card,
+                    borderColor: activeTheme.border,
+                    borderRadius: '14px',
+                    fontSize: '12px',
+                    color: activeTheme.text,
+                  }}
+                  labelFormatter={(label) => `${label} 個月`}
+                  formatter={(value: unknown, name: unknown) => {
+                    const labels: Record<string, string> = {
+                      p97: '97%',
+                      p85: '85%',
+                      p50: '50% 中位數',
+                      p15: '15%',
+                      p3: '3%',
+                      babyVal: `${profile.name}量測`,
+                    };
+                    return [
+                      `${value} ${METRIC_META[metric].unit}`,
+                      labels[String(name)] || String(name),
+                    ];
+                  }}
+                />
+                <Line
+                  type="monotone"
+                  dataKey="p97"
+                  stroke={curveMuted}
+                  strokeWidth={1}
+                  strokeDasharray="3 3"
+                  dot={false}
+                  isAnimationActive={false}
+                />
+                <Line
+                  type="monotone"
+                  dataKey="p85"
+                  stroke={curveMuted}
+                  strokeWidth={1.1}
+                  dot={false}
+                  isAnimationActive={false}
+                />
+                <Line
+                  type="monotone"
+                  dataKey="p50"
+                  stroke={curveMid}
+                  strokeWidth={1.6}
+                  strokeDasharray="5 3"
+                  dot={false}
+                  isAnimationActive={false}
+                />
+                <Line
+                  type="monotone"
+                  dataKey="p15"
+                  stroke={curveMuted}
+                  strokeWidth={1.1}
+                  dot={false}
+                  isAnimationActive={false}
+                />
+                <Line
+                  type="monotone"
+                  dataKey="p3"
+                  stroke={curveMuted}
+                  strokeWidth={1}
+                  strokeDasharray="3 3"
+                  dot={false}
+                  isAnimationActive={false}
+                />
+                <Line
+                  type="monotone"
+                  dataKey="babyVal"
+                  stroke={babyLineColor}
+                  strokeWidth={2.8}
+                  connectNulls
+                  dot={{ r: 5, fill: babyLineColor, stroke: activeTheme.card, strokeWidth: 2 }}
+                  activeDot={{ r: 6.5 }}
+                />
+              </ComposedChart>
+            </ResponsiveContainer>
+          </div>
+
+          {stageMeasurementCount === 0 && (
+            <p className="text-[11px] text-theme-muted text-center">
+              目前尚未有 {stageBounds.rangeLabel} 階段的{METRIC_META[metric].label}量測紀錄，上圖為衛福部標準參考曲線。
+            </p>
+          )}
         </div>
 
         {/* Recorded Growth History List */}
@@ -487,6 +728,7 @@ export const GrowthHealthTab: React.FC<GrowthHealthTabProps> = ({
                           g.weightKg !== undefined ? `${g.weightKg} kg` : null,
                           g.heightCm !== undefined ? `${g.heightCm} cm` : null,
                           g.headCm !== undefined ? `頭圍 ${g.headCm} cm` : null,
+                          g.chestCm !== undefined ? `胸圍 ${g.chestCm} cm` : null,
                         ]
                           .filter(Boolean)
                           .join(' · ')}
@@ -513,7 +755,17 @@ export const GrowthHealthTab: React.FC<GrowthHealthTabProps> = ({
         )}
       </section>
 
-      {/* Section 2: Taiwan MOHW Routine Vaccines & Medical Logs */}
+      {/* Section 2: Taiwan MOHW 7 Free Well-Baby Checkups & Public Vaccine Auto-Schedule */}
+      <WellBabyScheduleCard
+        profile={profile}
+        caregiver={caregiver}
+        checklist={vaccineChecklist}
+        onSaveCheckIn={onUpdateVaccineChecklist}
+        onCalendarDownloaded={onCalendarDownloaded}
+        onEditingChange={onScheduleEditingChange}
+      />
+
+      {/* Section 3: Taiwan MOHW Detailed Vaccines & Medical Logs */}
       <section className="space-y-3">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1 p-1 rounded-xl bg-theme-soft">
@@ -657,11 +909,17 @@ export const GrowthHealthTab: React.FC<GrowthHealthTabProps> = ({
           <div className="space-y-3">
             <button
               type="button"
-              onClick={() => setShowMedForm((p) => !p)}
+              onClick={openNewMedicalForm}
               className="w-full min-h-[46px] rounded-2xl bg-theme-card border border-theme-border text-sm font-semibold text-[#D68C7C] dark:text-[#D99586] flex items-center justify-center gap-1.5 active:scale-[0.98] transition-transform"
             >
-              {showMedForm ? <X className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
-              <span>{showMedForm ? '取消新增' : '新增就醫或用藥紀錄'}</span>
+              {showMedForm && !editingMedicalId ? (
+                <X className="w-4 h-4" />
+              ) : (
+                <Plus className="w-4 h-4" />
+              )}
+              <span>
+                {showMedForm && !editingMedicalId ? '取消新增' : '新增就醫或用藥紀錄'}
+              </span>
             </button>
 
             {showMedForm && (
@@ -669,6 +927,21 @@ export const GrowthHealthTab: React.FC<GrowthHealthTabProps> = ({
                 onSubmit={handleSaveMedical}
                 className="rounded-2xl bg-theme-card border border-theme-border p-4 space-y-3"
               >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-bold text-theme-text">
+                    {editingMedicalId ? '編輯就醫／用藥紀錄' : '新增就醫／用藥紀錄'}
+                  </div>
+                  {editingMedicalId && (
+                    <button
+                      type="button"
+                      onClick={resetMedForm}
+                      className="text-xs font-semibold text-theme-muted hover:text-theme-text px-2 py-1 rounded-lg"
+                    >
+                      取消編輯
+                    </button>
+                  )}
+                </div>
+
                 <div className="grid grid-cols-2 gap-2.5">
                   <div>
                     <label className="block text-[11px] text-theme-muted mb-1">
@@ -695,6 +968,7 @@ export const GrowthHealthTab: React.FC<GrowthHealthTabProps> = ({
                     />
                   </div>
                 </div>
+
                 <div>
                   <label className="block text-[11px] text-theme-muted mb-1">
                     就醫事由 / 症狀標題
@@ -708,6 +982,7 @@ export const GrowthHealthTab: React.FC<GrowthHealthTabProps> = ({
                     className="w-full min-h-[42px] px-3 rounded-xl bg-theme-bg border border-theme-border text-sm"
                   />
                 </div>
+
                 <div className="grid grid-cols-2 gap-2.5">
                   <div>
                     <label className="block text-[11px] text-theme-muted mb-1">
@@ -734,6 +1009,89 @@ export const GrowthHealthTab: React.FC<GrowthHealthTabProps> = ({
                     />
                   </div>
                 </div>
+
+                {/* Integrated Well-Baby / Clinic Body Measurements Section (Auto-syncs to Growth Curve) */}
+                <div className="rounded-xl bg-theme-bg border border-theme-border overflow-hidden">
+                  <button
+                    type="button"
+                    aria-expanded={showMedMeasurements}
+                    onClick={() => setShowMedMeasurements((prev) => !prev)}
+                    className="w-full px-3 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-theme-hover/60 transition-colors"
+                  >
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-theme-accent-strong min-w-0">
+                      <Ruler className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">同步記錄本次門診／健兒門診測量數據（選填）</span>
+                    </div>
+                    {showMedMeasurements ? (
+                      <ChevronUp className="w-4 h-4 text-theme-muted shrink-0" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4 text-theme-muted shrink-0" />
+                    )}
+                  </button>
+
+                  {showMedMeasurements && (
+                    <div className="px-3 pb-3 pt-1 border-t border-theme-border/70 space-y-2.5">
+                      <p className="text-[11px] text-theme-muted leading-relaxed">
+                        任填一項數值儲存後，將自動同步寫入上方「衛福部生長曲線」與歷史量測紀錄，免重複輸入。
+                      </p>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[11px] text-theme-muted mb-1">
+                            體重 (kg)
+                          </label>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            placeholder="例如 4.35"
+                            value={mWeight}
+                            onChange={(e) => setMWeight(sanitizeDecimalInput(e.target.value))}
+                            className="w-full min-h-[40px] px-2.5 rounded-xl bg-theme-card border border-theme-border text-sm font-num"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-theme-muted mb-1">
+                            身高 (cm)
+                          </label>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            placeholder="例如 54.5"
+                            value={mHeight}
+                            onChange={(e) => setMHeight(sanitizeDecimalInput(e.target.value))}
+                            className="w-full min-h-[40px] px-2.5 rounded-xl bg-theme-card border border-theme-border text-sm font-num"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-theme-muted mb-1">
+                            頭圍 (cm)
+                          </label>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            placeholder="例如 37.2"
+                            value={mHead}
+                            onChange={(e) => setMHead(sanitizeDecimalInput(e.target.value))}
+                            className="w-full min-h-[40px] px-2.5 rounded-xl bg-theme-card border border-theme-border text-sm font-num"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-theme-muted mb-1">
+                            胸圍 (cm)
+                          </label>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            placeholder="例如 36.0"
+                            value={mChest}
+                            onChange={(e) => setMChest(sanitizeDecimalInput(e.target.value))}
+                            className="w-full min-h-[40px] px-2.5 rounded-xl bg-theme-card border border-theme-border text-sm font-num"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
                 <div>
                   <label className="block text-[11px] text-theme-muted mb-1">
                     醫囑與觀察備註
@@ -746,11 +1104,12 @@ export const GrowthHealthTab: React.FC<GrowthHealthTabProps> = ({
                     className="w-full min-h-[40px] px-3 rounded-xl bg-theme-bg border border-theme-border text-xs"
                   />
                 </div>
+
                 <button
                   type="submit"
-                  className="w-full min-h-[44px] rounded-xl bg-theme-accent text-white text-sm font-semibold"
+                  className="w-full min-h-[44px] rounded-xl bg-theme-accent text-white text-sm font-semibold active:scale-[0.99] transition-transform"
                 >
-                  儲存醫療紀錄
+                  {editingMedicalId ? '更新醫療與測量紀錄' : '儲存醫療紀錄'}
                 </button>
               </form>
             )}
@@ -761,38 +1120,62 @@ export const GrowthHealthTab: React.FC<GrowthHealthTabProps> = ({
                   尚無就醫或用藥紀錄
                 </div>
               ) : (
-                medical.map((rec) => (
-                  <div key={rec.id} className="p-4 flex items-start justify-between gap-2">
-                    <div className="min-w-0 space-y-1">
-                      <div className="text-xs text-theme-muted font-num">
-                        {[rec.date, rec.clinic, rec.temperature, rec.caregiver]
-                          .filter(Boolean)
-                          .join(' · ')}
-                      </div>
-                      <div className="text-sm font-semibold text-theme-text">
-                        {rec.title}
-                      </div>
-                      {rec.medication && (
-                        <div className="text-xs text-[#D68C7C] dark:text-[#D99586]">
-                          用藥：{rec.medication}
+                medical.map((rec) => {
+                  const measureParts = [
+                    rec.weightKg !== undefined ? `體重 ${rec.weightKg} kg` : null,
+                    rec.heightCm !== undefined ? `身高 ${rec.heightCm} cm` : null,
+                    rec.headCm !== undefined ? `頭圍 ${rec.headCm} cm` : null,
+                    rec.chestCm !== undefined ? `胸圍 ${rec.chestCm} cm` : null,
+                  ].filter(Boolean);
+
+                  return (
+                    <div key={rec.id} className="p-4 flex items-start justify-between gap-2">
+                      <div className="min-w-0 space-y-1 flex-1">
+                        <div className="text-xs text-theme-muted font-num">
+                          {[rec.date, rec.clinic, rec.temperature, rec.caregiver]
+                            .filter(Boolean)
+                            .join(' · ')}
                         </div>
-                      )}
-                      {rec.note && (
-                        <div className="text-xs text-theme-muted leading-relaxed">
-                          {rec.note}
+                        <div className="text-sm font-semibold text-theme-text">
+                          {rec.title}
                         </div>
-                      )}
+                        {measureParts.length > 0 && (
+                          <div className="text-xs font-num font-medium text-theme-accent-strong">
+                            門診量測：{measureParts.join(' · ')}
+                          </div>
+                        )}
+                        {rec.medication && (
+                          <div className="text-xs text-[#D68C7C] dark:text-[#D99586]">
+                            用藥：{rec.medication}
+                          </div>
+                        )}
+                        {rec.note && (
+                          <div className="text-xs text-theme-muted leading-relaxed">
+                            {rec.note}
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => openEditMedicalForm(rec)}
+                          aria-label="編輯此筆醫療紀錄"
+                          className="w-9 h-9 rounded-lg flex items-center justify-center text-theme-muted hover:text-theme-accent-strong hover:bg-theme-hover"
+                        >
+                          <Pencil className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onDeleteMedical(rec.id)}
+                          aria-label="刪除此筆醫療紀錄"
+                          className="w-9 h-9 rounded-lg flex items-center justify-center text-[#9BA7A0] hover:text-[#D68C7C] hover:bg-theme-hover"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => onDeleteMedical(rec.id)}
-                      aria-label="刪除此筆醫療紀錄"
-                      className="w-9 h-9 rounded-lg flex items-center justify-center text-[#9BA7A0] hover:text-[#D68C7C] shrink-0"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
           </div>

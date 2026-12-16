@@ -48,6 +48,8 @@ import {
 } from '../types/baby';
 import { calculateBabyAge, formatTimeHM } from '../utils/formatters';
 import { handleDriveImageError, resolveImageUrl } from '../utils/imageCompress';
+import { ChristmasThemePreference } from '../hooks/useChristmasTheme';
+import { ChristmasTreeIconSvg } from './ChristmasDecor';
 import { PWAInstallButton } from './PWAInstallButton';
 import { ThemePaletteSelector } from './ThemePaletteSelector';
 
@@ -99,8 +101,20 @@ interface FamilySyncTabProps {
   onSetThemeMode: (mode: ThemeMode) => void;
   onSelectDayTheme: (id: DayThemeId) => void;
   onSelectNightTheme: (id: NightThemeId) => void;
+  isChristmasActive: boolean;
+  isChristmasSeason: boolean;
+  christmasPreference: ChristmasThemePreference;
+  onToggleChristmas: () => void;
+  onResetChristmasAuto: () => void;
   onResetDemo: () => void;
   onArchiveAndClearDemo: () => Promise<{ ok: boolean; message: string }>;
+  appVersion: string;
+  remoteVersion: string | null;
+  hasAppUpdate: boolean;
+  isCheckingUpdate: boolean;
+  isUpdatingApp: boolean;
+  onCheckAppUpdate: () => Promise<void>;
+  onApplyAppUpdate: () => void;
 }
 
 const DEFAULT_CAREGIVERS = ['媽媽', '爸爸', '保母', '家人'];
@@ -314,8 +328,20 @@ export const FamilySyncTab: React.FC<FamilySyncTabProps> = ({
   onSetThemeMode,
   onSelectDayTheme,
   onSelectNightTheme,
+  isChristmasActive,
+  isChristmasSeason,
+  christmasPreference,
+  onToggleChristmas,
+  onResetChristmasAuto,
   onResetDemo,
   onArchiveAndClearDemo,
+  appVersion,
+  remoteVersion,
+  hasAppUpdate,
+  isCheckingUpdate,
+  isUpdatingApp,
+  onCheckAppUpdate,
+  onApplyAppUpdate,
 }) => {
   const [syncPanelTab, setSyncPanelTab] = useState<'setup' | 'connect'>(() =>
     isCloudMode ? 'connect' : 'setup'
@@ -337,6 +363,7 @@ export const FamilySyncTab: React.FC<FamilySyncTabProps> = ({
   const [confirmReset, setConfirmReset] = useState(false);
   const [confirmPurgeDemo, setConfirmPurgeDemo] = useState(false);
   const [purgingDemo, setPurgingDemo] = useState(false);
+  const [showDisconnectConfirm, setShowDisconnectConfirm] = useState(false);
 
   useEffect(() => {
     setUrlDraft(gasUrl);
@@ -468,7 +495,8 @@ export const FamilySyncTab: React.FC<FamilySyncTabProps> = ({
     setSyncKeyDraft('');
     onSetGasUrl('');
     onSetSyncKey('');
-    setTestFeedback({ ok: true, text: '已解除雲端綁定，切回本機體驗模式。' });
+    setShowDisconnectConfirm(false);
+    setTestFeedback({ ok: true, text: '已斷開雲端連線，切回本機離線／體驗模式（雲端試算表資料仍完整保留）。' });
   };
 
   const handleCopyGasCode = async () => {
@@ -972,6 +1000,59 @@ export const FamilySyncTab: React.FC<FamilySyncTabProps> = ({
         </div>
       </section>
 
+      {/* Section 4B: 2026 Christmas Limited Dynamic Theme Toggle (Auto 12/16 - 1/1) */}
+      <section className="rounded-2xl bg-theme-card border border-theme-border p-4 space-y-2.5">
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 text-sm font-bold text-theme-text">
+              <ChristmasTreeIconSvg className="w-4 h-4 shrink-0" />
+              <span className="truncate">聖誕節限定裝飾（自動排程 12/16 - 1/1）</span>
+            </div>
+            <p className="text-[11.5px] text-theme-muted mt-1 leading-relaxed">
+              {christmasPreference === 'auto'
+                ? isChristmasSeason
+                  ? '目前依節日排程自動啟用中，2027/01/02 起將自動恢復北歐簡約原樣。'
+                  : '目前非聖誕期間（2026/12/16 – 2027/01/01 自動啟用），可隨時手動開啟預覽。'
+                : christmasPreference === 'on'
+                  ? '已手動開啟聖誕氛圍裝飾（含頭像聖誕帽、互動聖誕樹與輕量飄雪）。'
+                  : '已手動關閉聖誕裝飾，目前維持北歐簡約風格。'}
+            </p>
+          </div>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={isChristmasActive}
+            aria-label="切換聖誕節限定裝飾"
+            onClick={onToggleChristmas}
+            className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-theme-accent ${
+              isChristmasActive
+                ? 'bg-[#5A8A6F] dark:bg-[#6FA385]'
+                : 'bg-theme-border dark:bg-[#3A4640]'
+            }`}
+          >
+            <span
+              className={`inline-block h-5 w-5 transform rounded-full bg-white shadow-xs transition-transform ${
+                isChristmasActive ? 'translate-x-6' : 'translate-x-1'
+              }`}
+            />
+          </button>
+        </div>
+
+        {christmasPreference !== 'auto' && (
+          <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-theme-border/60 text-[11px]">
+            <span className="text-theme-muted">目前為手動覆蓋狀態</span>
+            <button
+              type="button"
+              onClick={onResetChristmasAuto}
+              className="px-2.5 py-1 rounded-lg bg-theme-bg border border-theme-border font-semibold text-theme-accent-strong hover:bg-theme-hover transition-colors"
+            >
+              恢復自動排程 (12/16 - 1/1)
+            </button>
+          </div>
+        )}
+      </section>
+
       {/* Section 5 (Admin Only): Dual-Tab Cloud Connection & Key Setup Panel */}
       {isAdmin && (
         <section className="rounded-2xl bg-theme-card border border-theme-border p-4 space-y-4">
@@ -1305,11 +1386,11 @@ export const FamilySyncTab: React.FC<FamilySyncTabProps> = ({
                     {isCloudMode && (
                       <button
                         type="button"
-                        onClick={handleDisconnect}
-                        className="flex-1 min-h-[40px] px-3 rounded-xl bg-theme-bg border border-theme-border text-theme-muted text-xs font-semibold flex items-center justify-center gap-1 whitespace-nowrap"
+                        onClick={() => setShowDisconnectConfirm(true)}
+                        className="flex-1 min-h-[40px] px-3 rounded-xl bg-theme-bg border border-[#D68C7C]/50 text-[#B85745] dark:text-[#F0A595] hover:bg-[#D68C7C]/10 text-xs font-semibold flex items-center justify-center gap-1 whitespace-nowrap transition-colors"
                       >
-                        <Unlink className="w-3.5 h-3.5" />
-                        <span>解除雲端綁定</span>
+                        <Unlink className="w-3.5 h-3.5 shrink-0" />
+                        <span>斷開連線 / 清除本機綁定</span>
                       </button>
                     )}
                   </div>
@@ -1479,6 +1560,101 @@ export const FamilySyncTab: React.FC<FamilySyncTabProps> = ({
             </div>
           )}
         </section>
+      )}
+
+      {/* Section 10: App Version & Manual Update Check */}
+      <section className="rounded-2xl bg-theme-card border border-theme-border px-4 py-3.5">
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-xs font-bold text-theme-text font-num">
+                版本：{appVersion}
+              </span>
+              {hasAppUpdate && (
+                <span className="px-2 py-0.5 rounded-full bg-theme-accent/15 text-theme-accent-strong text-[10px] font-bold">
+                  有新版本{remoteVersion ? ` (${remoteVersion})` : ''}
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] text-theme-muted mt-0.5 leading-relaxed">
+              {hasAppUpdate
+                ? '更新後不影響現有資料、試算表網址與金鑰設定'
+                : '自動偵測新版本 · 更新不會清除任何本機資料'}
+            </p>
+          </div>
+
+          {hasAppUpdate ? (
+            <button
+              type="button"
+              disabled={isUpdatingApp}
+              onClick={onApplyAppUpdate}
+              className="min-h-[38px] px-3 rounded-xl bg-theme-accent text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 active:scale-95 transition-transform disabled:opacity-70"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isUpdatingApp ? 'animate-spin' : ''}`} />
+              <span>{isUpdatingApp ? '更新中...' : '立即更新'}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={isCheckingUpdate}
+              onClick={() => void onCheckAppUpdate()}
+              className="min-h-[38px] px-3 rounded-xl bg-theme-bg border border-theme-border text-theme-text hover:bg-theme-hover text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 active:scale-95 transition-all disabled:opacity-60"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 text-theme-accent ${isCheckingUpdate ? 'animate-spin' : ''}`} />
+              <span>{isCheckingUpdate ? '檢查中...' : '檢查更新'}</span>
+            </button>
+          )}
+        </div>
+      </section>
+
+      {/* Centered Confirmation Popup for Disconnecting Cloud Sync */}
+      {showDisconnectConfirm && (
+        <div
+          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-5"
+          onClick={() => setShowDisconnectConfirm(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="disconnect-cloud-title"
+            className="w-full max-w-xs rounded-2xl bg-theme-card border border-theme-border p-5 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="space-y-2">
+              <div className="flex items-center gap-2 text-[#C45344] dark:text-[#F09A8E]">
+                <div className="w-9 h-9 rounded-xl bg-[#D05A4B]/14 flex items-center justify-center shrink-0">
+                  <Unlink className="w-4.5 h-4.5" />
+                </div>
+                <h3
+                  id="disconnect-cloud-title"
+                  className="text-base font-bold text-theme-text leading-snug"
+                >
+                  確定要斷開雲端同步連線嗎？
+                </h3>
+              </div>
+              <p className="text-xs text-theme-muted leading-relaxed">
+                確定要斷開雲端同步連線嗎？斷開後本機將切換回離線模式，若要重新同步需再次貼上 Apps Script 網址與專屬連線金鑰（試算表中的雲端資料不會被刪除）。
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => setShowDisconnectConfirm(false)}
+                className="flex-1 min-h-[44px] rounded-xl bg-theme-bg border border-theme-border text-xs font-semibold text-theme-text hover:bg-theme-hover active:scale-[0.98] transition-transform"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={handleDisconnect}
+                className="flex-1 min-h-[44px] rounded-xl bg-[#D05A4B] hover:bg-[#BA4A3C] text-white text-xs font-semibold shadow-sm active:scale-[0.98] transition-transform"
+              >
+                確認斷開連線
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

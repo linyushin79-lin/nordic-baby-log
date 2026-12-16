@@ -19,7 +19,7 @@ import { UpdatePromptBanner } from './components/UpdatePromptBanner';
 import { WhatsNewModal } from './components/WhatsNewModal';
 import { getDayThemeById, getNightThemeById } from './data/themes';
 import { useAppUpdate } from './hooks/useAppUpdate';
-import { useBabyStore } from './hooks/useBabyStore';
+import { mapAllowedTabsToNavTabKeys, useBabyStore } from './hooks/useBabyStore';
 import { useChristmasTheme } from './hooks/useChristmasTheme';
 import { useCollabNotify } from './hooks/useCollabNotify';
 import { useThemeMode } from './hooks/useThemeMode';
@@ -168,6 +168,13 @@ export default function App() {
       setSelectedDateKey(todayKey);
     }
   }, [store.minAllowedDateKey, selectedDateKey, todayKey]);
+
+  // Enforce per-member allowedTabs route guard: redirect to first allowed tab if current tab is not permitted
+  useEffect(() => {
+    if (!store.allowedNavTabs.includes(activeTab)) {
+      setActiveTab(store.allowedNavTabs[0] || 'family');
+    }
+  }, [activeTab, store.allowedNavTabs]);
 
   const showToast = useCallback((msg: string, lineShareUrl?: string) => {
     if (toastTimerRef.current !== null) {
@@ -339,7 +346,9 @@ export default function App() {
         setCollabLightboxIndex(idx);
         return;
       }
-      setActiveTab('album');
+      if (store.allowedNavTabs.includes('album')) {
+        setActiveTab('album');
+      }
       return;
     }
 
@@ -347,7 +356,9 @@ export default function App() {
     if (!store.minAllowedDateKey || logDateKey >= store.minAllowedDateKey) {
       setSelectedDateKey(logDateKey);
     }
-    setActiveTab('daily');
+    if (store.allowedNavTabs.includes('daily')) {
+      setActiveTab('daily');
+    }
   };
 
   const handleCopyInviteLink = async (member: FamilyMember) => {
@@ -534,7 +545,7 @@ export default function App() {
 
         {/* Main Scrollable Content Area */}
         <main ref={mainContentRef} className="flex-1 pb-24">
-          {activeTab === 'daily' && (
+          {activeTab === 'daily' && store.allowedNavTabs.includes('daily') && (
             <DailyLogTab
               profile={store.activeBaby}
               handoverNote={store.activeHandover.note}
@@ -573,7 +584,11 @@ export default function App() {
                 );
               }}
               onOpenQuickAdd={handleOpenQuickAdd}
-              onOpenAlbumTab={() => setActiveTab('album')}
+              onOpenAlbumTab={() => {
+                if (store.allowedNavTabs.includes('album')) {
+                  setActiveTab('album');
+                }
+              }}
               onEditItem={handleEditItem}
               onDeleteItem={handleDeleteLog}
               onSavePhotoNote={handleSavePhotoNote}
@@ -590,7 +605,7 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'album' && (
+          {activeTab === 'album' && store.allowedNavTabs.includes('album') && (
             <BabyAlbumTab
               profile={store.activeBaby}
               logs={store.activeBabyLogs}
@@ -601,7 +616,7 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'analytics' && (
+          {activeTab === 'analytics' && store.allowedNavTabs.includes('analytics') && (
             <AnalyticsTab
               profile={store.activeBaby}
               logs={store.activeBabyLogs}
@@ -614,13 +629,15 @@ export default function App() {
                 showToast(`已更新每日目標奶量為 ${targetMl} ml`);
               }}
               onNavigateToDate={(dateKey) => {
-                setSelectedDateKey(dateKey);
-                setActiveTab('daily');
+                if (store.allowedNavTabs.includes('daily')) {
+                  setSelectedDateKey(dateKey);
+                  setActiveTab('daily');
+                }
               }}
             />
           )}
 
-          {activeTab === 'growth' && (
+          {activeTab === 'growth' && store.allowedNavTabs.includes('growth') && (
             <GrowthHealthTab
               profile={store.activeBaby}
               caregiver={store.caregiver}
@@ -742,7 +759,8 @@ export default function App() {
               onCopyMemberToken={(member) => void handleCopyMemberToken(member)}
               onPreviewMember={(member) => {
                 store.enterMemberPreview(member);
-                setActiveTab('daily');
+                const previewNavTabs = mapAllowedTabsToNavTabKeys(member.allowedTabs, member.role);
+                setActiveTab(previewNavTabs[0] || 'family');
                 showToast(`已切換為「${member.name}」視角預覽`);
               }}
               onApplyInviteSession={(session) => {
@@ -848,8 +866,10 @@ export default function App() {
 
         <BottomNav
           activeTab={activeTab}
+          allowedTabs={store.allowedNavTabs}
           isChristmasActive={christmas.isChristmasActive}
           onChange={(nextTab) => {
+            if (!store.allowedNavTabs.includes(nextTab)) return;
             if (nextTab === activeTab) {
               scrollPageToTop();
             } else {

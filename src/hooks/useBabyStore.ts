@@ -4,6 +4,7 @@ import { DEFAULT_QUICK_TAGS } from '../data/quickTagsDefaults';
 import { DEFAULT_TAIWAN_VACCINES } from '../data/taiwanVaccines';
 import {
   ActiveSleepSession,
+  AllowedTabCode,
   BabyProfile,
   DailyLogItem,
   FamilyMember,
@@ -13,9 +14,11 @@ import {
   MedicalRecord,
   MemberRole,
   OfflineQueueItem,
+  PrimaryAllowedTab,
   QuickTagCategory,
   SyncPayload,
   SyncStatus,
+  TabKey,
   VaccineChecklistEntry,
   VaccineChecklistMap,
   VaccineRecord,
@@ -225,8 +228,99 @@ function normalizeBabyProfile(raw: Partial<BabyProfile>, fallbackId: string): Ba
   };
 }
 
+export const PRIMARY_ALLOWED_TABS: readonly PrimaryAllowedTab[] = [
+  'daily',
+  'album',
+  'analytics',
+  'health',
+];
+
+export const ALL_ALLOWED_TABS: readonly AllowedTabCode[] = [
+  'daily',
+  'album',
+  'analytics',
+  'health',
+  'settings',
+];
+
+export function getDefaultAllowedTabsForRole(role: MemberRole): AllowedTabCode[] {
+  if (role === 'admin') {
+    return ['daily', 'album', 'analytics', 'health', 'settings'];
+  }
+  if (role === 'collaborator') {
+    return ['daily', 'album', 'analytics'];
+  }
+  return ['daily', 'album'];
+}
+
+export function normalizeAllowedTabs(raw: unknown, role: MemberRole): AllowedTabCode[] {
+  if (role === 'admin') {
+    return ['daily', 'album', 'analytics', 'health', 'settings'];
+  }
+
+  let tokens: string[] = [];
+  if (Array.isArray(raw)) {
+    tokens = raw.map((item) => String(item || '').trim().toLowerCase()).filter(Boolean);
+  } else if (typeof raw === 'string') {
+    const trimmed = raw.trim().toLowerCase();
+    if (trimmed) {
+      tokens = trimmed
+        .split(/[\s,、;]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+    }
+  }
+
+  if (tokens.length === 0) {
+    return getDefaultAllowedTabsForRole(role);
+  }
+
+  if (tokens.includes('all') || tokens.includes('全部')) {
+    return ['daily', 'album', 'analytics', 'health'];
+  }
+
+  const normalizedSet = new Set<PrimaryAllowedTab>();
+  for (const token of tokens) {
+    const mapped = token === 'growth' ? 'health' : token;
+    if (
+      mapped === 'daily' ||
+      mapped === 'album' ||
+      mapped === 'analytics' ||
+      mapped === 'health'
+    ) {
+      normalizedSet.add(mapped);
+    }
+  }
+
+  const ordered = PRIMARY_ALLOWED_TABS.filter((code) => normalizedSet.has(code));
+  return ordered.length > 0 ? ordered : getDefaultAllowedTabsForRole(role);
+}
+
+export function mapAllowedTabsToNavTabKeys(
+  allowedTabs: AllowedTabCode[] | undefined,
+  role: MemberRole
+): TabKey[] {
+  if (role === 'admin') {
+    return ['daily', 'album', 'analytics', 'growth', 'family'];
+  }
+  const normalized = normalizeAllowedTabs(allowedTabs, role);
+  const navTabs: TabKey[] = [];
+  for (const code of normalized) {
+    if (code === 'daily') navTabs.push('daily');
+    else if (code === 'album') navTabs.push('album');
+    else if (code === 'analytics') navTabs.push('analytics');
+    else if (code === 'health') navTabs.push('growth');
+  }
+  if (navTabs.length === 0) {
+    navTabs.push('daily', 'album');
+  }
+  navTabs.push('family');
+  return navTabs;
+}
+
 export function createDefaultMembersList(): FamilyMember[] {
   const nowIso = new Date().toISOString();
+
   const presets: Array<{
     id: string;
     name: string;
@@ -253,6 +347,7 @@ export function createDefaultMembersList(): FamilyMember[] {
       role: p.role,
       status: 'active',
       viewDaysLimit: null,
+      allowedTabs: getDefaultAllowedTabsForRole(p.role),
       token: `${prefix}-${p.slug}-${generateInviteToken().slice(0, 8)}`,
       adminNote: p.adminNote,
       createdAt: nowIso,
@@ -279,6 +374,7 @@ function normalizeMemberRecord(raw: Partial<FamilyMember>, idx: number): FamilyM
     role,
     status: raw.status === 'disabled' ? 'disabled' : 'active',
     viewDaysLimit: parsedDays,
+    allowedTabs: normalizeAllowedTabs(raw.allowedTabs, role),
     token: (raw.token || '').trim() || generateMemberToken(role, cleanName),
     adminNote: raw.adminNote,
     createdAt: raw.createdAt || new Date().toISOString(),
@@ -398,6 +494,10 @@ export function parseInviteLinkString(rawInput: string): ParsedInviteLink {
     const parsedDaysNum = rawDays ? Number(rawDays) : NaN;
     const fallbackDays: ViewDaysLimit =
       Number.isFinite(parsedDaysNum) && parsedDaysNum > 0 ? Math.round(parsedDaysNum) : null;
+    const rawTabs = params.get('tabs');
+    const fallbackAllowedTabs: AllowedTabCode[] | undefined = rawTabs
+      ? normalizeAllowedTabs(rawTabs, fallbackRole || 'viewer')
+      : undefined;
 
     const session: InviteSession | null =
       memberId && accessKey
@@ -407,6 +507,7 @@ export function parseInviteLinkString(rawInput: string): ParsedInviteLink {
             fallbackName,
             fallbackRole,
             fallbackDays,
+            fallbackAllowedTabs,
           }
         : null;
 
@@ -688,6 +789,7 @@ export function useBabyStore(options?: {
           isDisabled: disabled,
           role: matched.role,
           viewDaysLimit: matched.role === 'admin' ? null : matched.viewDaysLimit,
+          allowedTabs: normalizeAllowedTabs(matched.allowedTabs, matched.role),
           effectiveName: matched.name,
         };
       }
@@ -700,6 +802,7 @@ export function useBabyStore(options?: {
           isDisabled: true,
           role: 'viewer' as MemberRole,
           viewDaysLimit: 7 as ViewDaysLimit,
+          allowedTabs: getDefaultAllowedTabsForRole('viewer'),
           effectiveName: '受邀成員',
         };
       }
@@ -716,6 +819,7 @@ export function useBabyStore(options?: {
             : inviteSession.fallbackDays !== undefined
               ? inviteSession.fallbackDays
               : null,
+        allowedTabs: normalizeAllowedTabs(inviteSession.fallbackAllowedTabs, fallbackRole),
         effectiveName: inviteSession.fallbackName || '受邀成員',
       };
     }
@@ -731,6 +835,7 @@ export function useBabyStore(options?: {
           isDisabled: matchedByKey.status === 'disabled',
           role: matchedByKey.role,
           viewDaysLimit: matchedByKey.role === 'admin' ? null : matchedByKey.viewDaysLimit,
+          allowedTabs: normalizeAllowedTabs(matchedByKey.allowedTabs, matchedByKey.role),
           effectiveName: matchedByKey.role === 'admin' ? caregiver : matchedByKey.name,
         };
       }
@@ -742,6 +847,7 @@ export function useBabyStore(options?: {
       isDisabled: false,
       role: 'admin' as MemberRole,
       viewDaysLimit: null as ViewDaysLimit,
+      allowedTabs: getDefaultAllowedTabsForRole('admin'),
       effectiveName: caregiver,
     };
   }, [inviteSession, members, caregiver, gasUrl, syncKey, cloudMember]);
@@ -749,6 +855,11 @@ export function useBabyStore(options?: {
   const effectiveCaregiver = resolvedInvite.effectiveName;
   const currentRole: MemberRole = resolvedInvite.role;
   const viewDaysLimit: ViewDaysLimit = resolvedInvite.viewDaysLimit;
+  const allowedTabs: AllowedTabCode[] = resolvedInvite.allowedTabs;
+  const allowedNavTabs = useMemo(
+    () => mapAllowedTabsToNavTabKeys(allowedTabs, currentRole),
+    [allowedTabs, currentRole]
+  );
   const currentRoleRef = useRef<MemberRole>(currentRole);
   currentRoleRef.current = currentRole;
 
@@ -1655,8 +1766,12 @@ export function useBabyStore(options?: {
       params.set('memberId', member.id);
       params.set('name', member.name);
       params.set('role', member.role);
-      if (member.role !== 'admin' && member.viewDaysLimit !== null) {
-        params.set('days', String(member.viewDaysLimit));
+      if (member.role !== 'admin') {
+        if (member.viewDaysLimit !== null) {
+          params.set('days', String(member.viewDaysLimit));
+        }
+        const memberAllowedTabs = normalizeAllowedTabs(member.allowedTabs, member.role);
+        params.set('tabs', memberAllowedTabs.join(','));
       }
       return `${base}?${params.toString()}`;
     },
@@ -1670,6 +1785,7 @@ export function useBabyStore(options?: {
       fallbackName: member.name,
       fallbackRole: member.role,
       fallbackDays: member.viewDaysLimit,
+      fallbackAllowedTabs: normalizeAllowedTabs(member.allowedTabs, member.role),
     };
     setInviteSessionState(session);
     try {
@@ -1932,6 +2048,8 @@ export function useBabyStore(options?: {
     invitedMember: resolvedInvite.member,
     currentRole,
     viewDaysLimit,
+    allowedTabs,
+    allowedNavTabs,
     minAllowedDateKey,
     // Mutations
     setActiveBabyId,

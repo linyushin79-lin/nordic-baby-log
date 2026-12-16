@@ -38,10 +38,14 @@ import { GAS_BACKEND_CODE } from '../data/gasTemplate';
 import { getDayThemeById, getNightThemeById } from '../data/themes';
 import {
   generateMemberToken,
+  getDefaultAllowedTabsForRole,
   isValidGasUrl,
+  normalizeAllowedTabs,
   parseInviteLinkString,
+  PRIMARY_ALLOWED_TABS,
 } from '../hooks/useBabyStore';
 import {
+  AllowedTabCode,
   BabyProfile,
   CollabNotifySettings,
   DayThemeId,
@@ -49,6 +53,7 @@ import {
   InviteSession,
   MemberRole,
   NightThemeId,
+  PrimaryAllowedTab,
   SyncStatus,
   ThemeMode,
   ViewDaysLimit,
@@ -155,6 +160,13 @@ const ROLE_BADGE_META: Record<
   },
 };
 
+const ALLOWED_TAB_OPTIONS: Array<{ code: PrimaryAllowedTab; label: string }> = [
+  { code: 'daily', label: '📋 當日日誌' },
+  { code: 'album', label: '📸 寶寶相簿' },
+  { code: 'analytics', label: '📊 作息分析' },
+  { code: 'health', label: '🩺 成長醫療' },
+];
+
 interface AccordionMemberRowProps {
   member: FamilyMember;
   babyName: string;
@@ -216,16 +228,42 @@ const AccordionMemberRow: React.FC<AccordionMemberRowProps> = ({
       : `嗨${member.name}！這是「${babyName}」成長日誌的專屬協作邀請連結，點開免設定就能一起記錄與同步👇\n${inviteUrl}`;
   const lineInviteHref = `https://line.me/R/msg/text/?${encodeURIComponent(lineInviteText)}`;
 
+  const memberAllowedTabs = normalizeAllowedTabs(member.allowedTabs, member.role);
+
   const handleRoleSwitch = (nextRole: MemberRole) => {
     if (nextRole === member.role) return;
     const nextLabel = ROLE_BADGE_META[nextRole].label;
+    const nextAllowedTabs: AllowedTabCode[] =
+      nextRole === 'admin'
+        ? getDefaultAllowedTabsForRole('admin')
+        : member.role === 'admin'
+          ? getDefaultAllowedTabsForRole(nextRole)
+          : normalizeAllowedTabs(member.allowedTabs, nextRole);
     onUpdateMember(
       {
         ...member,
         role: nextRole,
         viewDaysLimit: nextRole === 'admin' ? null : member.viewDaysLimit,
+        allowedTabs: nextAllowedTabs,
       },
       `已將「${member.name}」權限改為「${nextLabel}」並同步`
+    );
+  };
+
+  const handleToggleAllowedTab = (code: PrimaryAllowedTab) => {
+    if (member.role === 'admin') return;
+    const currentPrimary = PRIMARY_ALLOWED_TABS.filter((c) => memberAllowedTabs.includes(c));
+    const isSelected = currentPrimary.includes(code);
+    if (isSelected && currentPrimary.length <= 1) return;
+    const nextPrimary = isSelected
+      ? currentPrimary.filter((c) => c !== code)
+      : PRIMARY_ALLOWED_TABS.filter((c) => c === code || currentPrimary.includes(c));
+    onUpdateMember(
+      {
+        ...member,
+        allowedTabs: nextPrimary,
+      },
+      `已更新「${member.name}」的允許查看分頁並同步`
     );
   };
 
@@ -389,6 +427,66 @@ const AccordionMemberRow: React.FC<AccordionMemberRowProps> = ({
                 );
               })}
             </div>
+          </div>
+
+          {/* 2.5. Allowed Tabs Visibility Chips */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-theme-muted">
+              <span>👁️ 允許查看的分頁</span>
+              <span className="text-[10.5px] font-normal">
+                {member.role === 'admin' ? '管理員全部開放' : '至少保留 1 個分頁'}
+              </span>
+            </div>
+            {member.role === 'admin' ? (
+              <div className="flex flex-wrap gap-1.5">
+                {ALLOWED_TAB_OPTIONS.map((opt) => (
+                  <span
+                    key={opt.code}
+                    className="inline-flex items-center gap-1 min-h-[32px] px-2.5 rounded-xl text-[11.5px] font-semibold bg-theme-accent/14 border border-theme-accent/40 text-theme-accent-strong"
+                  >
+                    <span>{opt.label}</span>
+                  </span>
+                ))}
+                <span className="inline-flex items-center gap-1 min-h-[32px] px-2.5 rounded-xl text-[11.5px] font-semibold bg-[#C89D4A]/14 border border-[#C89D4A]/35 text-[#8C651C] dark:text-[#F2D28E]">
+                  <span>成員設定</span>
+                </span>
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-1.5">
+                {ALLOWED_TAB_OPTIONS.map((opt) => {
+                  const active = memberAllowedTabs.includes(opt.code);
+                  const isLastRemaining =
+                    active &&
+                    PRIMARY_ALLOWED_TABS.filter((c) => memberAllowedTabs.includes(c)).length <= 1;
+                  return (
+                    <button
+                      key={opt.code}
+                      type="button"
+                      aria-pressed={active}
+                      disabled={isLastRemaining}
+                      title={isLastRemaining ? '至少需保留 1 個主要分頁' : undefined}
+                      onClick={() => handleToggleAllowedTab(opt.code)}
+                      className={`min-h-[36px] px-2.5 rounded-xl text-xs font-semibold border transition-colors flex items-center justify-between gap-1.5 ${
+                        active
+                          ? 'bg-theme-accent/16 border-theme-accent text-theme-text'
+                          : 'bg-theme-bg border-theme-border text-theme-muted hover:text-theme-text'
+                      } ${isLastRemaining ? 'cursor-not-allowed opacity-90' : 'active:scale-[0.98]'}`}
+                    >
+                      <span className="truncate">{opt.label}</span>
+                      <span
+                        className={`w-4 h-4 rounded-md border flex items-center justify-center shrink-0 ${
+                          active
+                            ? 'bg-theme-accent border-theme-accent text-white'
+                            : 'border-theme-border bg-theme-card'
+                        }`}
+                      >
+                        {active && <Check className="w-3 h-3" />}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           {/* 3. View Days Limit */}
@@ -588,6 +686,7 @@ export const FamilySyncTab: React.FC<FamilySyncTabProps> = ({
   const [showAddCustomMember, setShowAddCustomMember] = useState(false);
   const [newMemberName, setNewMemberName] = useState('');
   const [newMemberRole, setNewMemberRole] = useState<'viewer' | 'collaborator'>('viewer');
+  const [newMemberTabs, setNewMemberTabs] = useState<PrimaryAllowedTab[]>(['daily', 'album']);
   const [showCodePreview, setShowCodePreview] = useState(false);
   const [themePanelExpanded, setThemePanelExpanded] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
@@ -788,22 +887,45 @@ export const FamilySyncTab: React.FC<FamilySyncTabProps> = ({
     }, 2200);
   };
 
+  const handleSelectNewMemberRole = (nextRole: 'viewer' | 'collaborator') => {
+    setNewMemberRole(nextRole);
+    setNewMemberTabs(
+      nextRole === 'collaborator' ? ['daily', 'album', 'analytics'] : ['daily', 'album']
+    );
+  };
+
+  const handleToggleNewMemberTab = (code: PrimaryAllowedTab) => {
+    setNewMemberTabs((prev) => {
+      const exists = prev.includes(code);
+      if (exists && prev.length <= 1) return prev;
+      return exists
+        ? prev.filter((c) => c !== code)
+        : PRIMARY_ALLOWED_TABS.filter((c) => c === code || prev.includes(c));
+    });
+  };
+
   const handleCreateCustomMember = (e: React.FormEvent) => {
     e.preventDefault();
     const cleanName = newMemberName.trim();
     if (!cleanName) return;
+    const resolvedTabs =
+      newMemberTabs.length > 0
+        ? newMemberTabs
+        : (getDefaultAllowedTabsForRole(newMemberRole) as PrimaryAllowedTab[]);
     const created: FamilyMember = {
       id: `mem-${Date.now()}`,
       name: cleanName,
       role: newMemberRole,
       status: 'active',
       viewDaysLimit: null,
+      allowedTabs: resolvedTabs,
       token: generateMemberToken(newMemberRole, cleanName),
       createdAt: new Date().toISOString(),
     };
     onUpsertMember(created, `已新增成員「${cleanName}」並產生專屬金鑰！`);
     setNewMemberName('');
     setNewMemberRole('viewer');
+    setNewMemberTabs(['daily', 'album']);
     setShowAddCustomMember(false);
     setExpandedMemberId(created.id);
   };
@@ -1056,6 +1178,8 @@ export const FamilySyncTab: React.FC<FamilySyncTabProps> = ({
                         onClick={() => {
                           setShowAddCustomMember(false);
                           setNewMemberName('');
+                          setNewMemberRole('viewer');
+                          setNewMemberTabs(['daily', 'album']);
                         }}
                         className="text-xs font-semibold text-theme-muted hover:text-theme-text px-2 py-1 rounded-lg"
                       >
@@ -1084,7 +1208,7 @@ export const FamilySyncTab: React.FC<FamilySyncTabProps> = ({
                       <div className="space-y-1.5">
                         <button
                           type="button"
-                          onClick={() => setNewMemberRole('viewer')}
+                          onClick={() => handleSelectNewMemberRole('viewer')}
                           className={`w-full p-2.5 rounded-xl border text-left flex items-start gap-2.5 transition-colors ${
                             newMemberRole === 'viewer'
                               ? 'bg-[#6D8EA0]/14 border-[#6D8EA0] text-theme-text'
@@ -1112,7 +1236,7 @@ export const FamilySyncTab: React.FC<FamilySyncTabProps> = ({
 
                         <button
                           type="button"
-                          onClick={() => setNewMemberRole('collaborator')}
+                          onClick={() => handleSelectNewMemberRole('collaborator')}
                           className={`w-full p-2.5 rounded-xl border text-left flex items-start gap-2.5 transition-colors ${
                             newMemberRole === 'collaborator'
                               ? 'bg-[#E09F67]/14 border-[#E09F67] text-theme-text'
@@ -1140,6 +1264,46 @@ export const FamilySyncTab: React.FC<FamilySyncTabProps> = ({
                       </div>
                     </div>
 
+                    {/* Allowed Tabs Selector */}
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-theme-muted">
+                        <span>👁️ 允許查看的分頁</span>
+                        <span className="text-[10.5px] font-normal">至少勾選 1 項</span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {ALLOWED_TAB_OPTIONS.map((opt) => {
+                          const active = newMemberTabs.includes(opt.code);
+                          const isLastRemaining = active && newMemberTabs.length <= 1;
+                          return (
+                            <button
+                              key={opt.code}
+                              type="button"
+                              aria-pressed={active}
+                              disabled={isLastRemaining}
+                              title={isLastRemaining ? '至少需保留 1 個主要分頁' : undefined}
+                              onClick={() => handleToggleNewMemberTab(opt.code)}
+                              className={`min-h-[36px] px-2.5 rounded-xl text-xs font-semibold border transition-colors flex items-center justify-between gap-1.5 ${
+                                active
+                                  ? 'bg-theme-accent/16 border-theme-accent text-theme-text'
+                                  : 'bg-theme-card border-theme-border text-theme-muted hover:text-theme-text'
+                              } ${isLastRemaining ? 'cursor-not-allowed opacity-90' : 'active:scale-[0.98]'}`}
+                            >
+                              <span className="truncate">{opt.label}</span>
+                              <span
+                                className={`w-4 h-4 rounded-md border flex items-center justify-center shrink-0 ${
+                                  active
+                                    ? 'bg-theme-accent border-theme-accent text-white'
+                                    : 'border-theme-border bg-theme-bg'
+                                }`}
+                              >
+                                {active && <Check className="w-3 h-3" />}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
                     <button
                       type="submit"
                       className="w-full min-h-[42px] rounded-xl bg-theme-accent text-white text-xs font-bold flex items-center justify-center gap-1.5 active:scale-[0.98] transition-transform"
@@ -1152,6 +1316,10 @@ export const FamilySyncTab: React.FC<FamilySyncTabProps> = ({
               </div>
 
               <p className="text-[11px] text-theme-muted leading-relaxed pt-0.5">
+                💡 建議單一試算表成員控制在 15 位以內，以維持 Google 雲端免費同步最佳速度。
+              </p>
+
+              <p className="text-[11px] text-theme-muted leading-relaxed">
                 所有成員變更皆會立即同步寫入雲端試算表 Members 分頁；停用或刪除成員時，<strong>過往記錄與照片皆 100% 保留</strong>。
               </p>
             </div>

@@ -5,6 +5,7 @@ import { NavMiniCharmSvg, NavSnowCrestSvg, SantaHatSvg } from './ChristmasDecor'
 
 interface BottomNavProps {
   activeTab: TabKey;
+  allowedTabs?: TabKey[];
   isChristmasActive?: boolean;
   onChange: (tab: TabKey) => void;
 }
@@ -22,11 +23,25 @@ const TABS: {
   { key: 'family', label: '成員設定', icon: Users, charm: 'snowflake' },
 ];
 
+const GRID_COLS_BY_COUNT: Record<number, string> = {
+  1: 'grid-cols-1',
+  2: 'grid-cols-2',
+  3: 'grid-cols-3',
+  4: 'grid-cols-4',
+  5: 'grid-cols-5',
+};
+
 export const BottomNav: React.FC<BottomNavProps> = ({
   activeTab,
+  allowedTabs,
   isChristmasActive = false,
   onChange,
 }) => {
+  const visibleTabs = allowedTabs
+    ? TABS.filter((tab) => tab.key === 'family' || allowedTabs.includes(tab.key))
+    : TABS;
+  const gridColsClass = GRID_COLS_BY_COUNT[visibleTabs.length] || 'grid-cols-5';
+
   return (
     <nav
       aria-label="主要導覽"
@@ -34,8 +49,8 @@ export const BottomNav: React.FC<BottomNavProps> = ({
     >
       {isChristmasActive && <NavSnowCrestSvg />}
 
-      <div className="grid grid-cols-5 h-16 px-0.5">
-        {TABS.map(({ key, label, icon: Icon, charm }) => {
+      <div className={`grid ${gridColsClass} h-16 px-0.5`}>
+        {visibleTabs.map(({ key, label, icon: Icon, charm }) => {
           const isActive = activeTab === key;
           return (
             <button

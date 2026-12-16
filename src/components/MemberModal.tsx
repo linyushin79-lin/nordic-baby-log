@@ -1,8 +1,27 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { CalendarDays, Eye, KeyRound, Shield, ShieldCheck, Trash2, X } from 'lucide-react';
-import { generateMemberToken } from '../hooks/useBabyStore';
+import { CalendarDays, Check, Eye, KeyRound, Shield, ShieldCheck, Trash2, X } from 'lucide-react';
+import {
+  generateMemberToken,
+  getDefaultAllowedTabsForRole,
+  normalizeAllowedTabs,
+  PRIMARY_ALLOWED_TABS,
+} from '../hooks/useBabyStore';
 import { useSwipeToDismiss } from '../hooks/useSwipeToDismiss';
-import { FamilyMember, MemberRole, MemberStatus, ViewDaysLimit } from '../types/baby';
+import {
+  AllowedTabCode,
+  FamilyMember,
+  MemberRole,
+  MemberStatus,
+  PrimaryAllowedTab,
+  ViewDaysLimit,
+} from '../types/baby';
+
+const ALLOWED_TAB_OPTIONS: Array<{ code: PrimaryAllowedTab; label: string }> = [
+  { code: 'daily', label: '📋 當日日誌' },
+  { code: 'album', label: '📸 寶寶相簿' },
+  { code: 'analytics', label: '📊 作息分析' },
+  { code: 'health', label: '🩺 成長醫療' },
+];
 
 interface MemberModalProps {
   open: boolean;
@@ -24,6 +43,7 @@ export const MemberModal: React.FC<MemberModalProps> = ({
   const [status, setStatus] = useState<MemberStatus>('active');
   const [viewDaysLimit, setViewDaysLimit] = useState<ViewDaysLimit>(null);
   const [customDaysInput, setCustomDaysInput] = useState('');
+  const [allowedTabs, setAllowedTabs] = useState<AllowedTabCode[]>(['daily', 'album']);
   const [adminNote, setAdminNote] = useState('');
 
   const wasOpenRef = useRef(false);
@@ -45,6 +65,7 @@ export const MemberModal: React.FC<MemberModalProps> = ({
       const limit = currentMember.role === 'admin' ? null : currentMember.viewDaysLimit;
       setViewDaysLimit(limit);
       setCustomDaysInput(limit !== null && limit !== 7 && limit !== 30 ? String(limit) : '');
+      setAllowedTabs(normalizeAllowedTabs(currentMember.allowedTabs, currentMember.role));
       setAdminNote(currentMember.adminNote || '');
     } else {
       setName('');
@@ -52,6 +73,7 @@ export const MemberModal: React.FC<MemberModalProps> = ({
       setStatus('active');
       setViewDaysLimit(null);
       setCustomDaysInput('');
+      setAllowedTabs(getDefaultAllowedTabsForRole('viewer'));
       setAdminNote('');
     }
   }, [open]);
@@ -65,7 +87,26 @@ export const MemberModal: React.FC<MemberModalProps> = ({
     if (nextRole === 'admin') {
       setViewDaysLimit(null);
       setCustomDaysInput('');
+      setAllowedTabs(getDefaultAllowedTabsForRole('admin'));
+    } else if (role === 'admin') {
+      setAllowedTabs(getDefaultAllowedTabsForRole(nextRole));
+    } else if (!editingMember) {
+      setAllowedTabs(getDefaultAllowedTabsForRole(nextRole));
+    } else {
+      setAllowedTabs((prev) => normalizeAllowedTabs(prev, nextRole));
     }
+  };
+
+  const handleToggleAllowedTab = (code: PrimaryAllowedTab) => {
+    if (role === 'admin') return;
+    setAllowedTabs((prev) => {
+      const currentPrimary = PRIMARY_ALLOWED_TABS.filter((c) => prev.includes(c));
+      const exists = currentPrimary.includes(code);
+      if (exists && currentPrimary.length <= 1) return currentPrimary;
+      return exists
+        ? currentPrimary.filter((c) => c !== code)
+        : PRIMARY_ALLOWED_TABS.filter((c) => c === code || currentPrimary.includes(c));
+    });
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -87,6 +128,7 @@ export const MemberModal: React.FC<MemberModalProps> = ({
       role,
       status,
       viewDaysLimit: resolvedDays,
+      allowedTabs: normalizeAllowedTabs(allowedTabs, role),
       token: editingMember?.token || generateMemberToken(role, cleanName),
       adminNote: adminNote.trim() || undefined,
       createdAt: editingMember?.createdAt || new Date().toISOString(),
@@ -246,6 +288,57 @@ export const MemberModal: React.FC<MemberModalProps> = ({
                 已停用（連結無法進入）
               </button>
             </div>
+          </div>
+
+          {/* Allowed Tabs Visibility */}
+          <div className="rounded-2xl bg-theme-card border border-theme-border p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between gap-2 text-xs font-semibold text-theme-text">
+              <span>👁️ 允許查看的分頁</span>
+              <span className="text-[11px] font-normal text-theme-muted">
+                {role === 'admin' ? '管理員全部開放' : '至少保留 1 個分頁'}
+              </span>
+            </div>
+
+            {role === 'admin' ? (
+              <div className="text-xs text-theme-muted bg-theme-bg rounded-xl px-3 py-2.5">
+                管理員固定擁有全部 4 個主要分頁與成員設定，不可取消勾選。
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-1.5">
+                {ALLOWED_TAB_OPTIONS.map((opt) => {
+                  const active = allowedTabs.includes(opt.code);
+                  const isLastRemaining =
+                    active &&
+                    PRIMARY_ALLOWED_TABS.filter((c) => allowedTabs.includes(c)).length <= 1;
+                  return (
+                    <button
+                      key={opt.code}
+                      type="button"
+                      aria-pressed={active}
+                      disabled={isLastRemaining}
+                      title={isLastRemaining ? '至少需保留 1 個主要分頁' : undefined}
+                      onClick={() => handleToggleAllowedTab(opt.code)}
+                      className={`min-h-[38px] px-2.5 rounded-xl text-xs font-semibold border transition-colors flex items-center justify-between gap-1.5 ${
+                        active
+                          ? 'bg-theme-accent/16 border-theme-accent text-theme-text'
+                          : 'bg-theme-bg border-theme-border text-theme-muted hover:text-theme-text'
+                      } ${isLastRemaining ? 'cursor-not-allowed opacity-90' : 'active:scale-[0.98]'}`}
+                    >
+                      <span className="truncate">{opt.label}</span>
+                      <span
+                        className={`w-4 h-4 rounded-md border flex items-center justify-center shrink-0 ${
+                          active
+                            ? 'bg-theme-accent border-theme-accent text-white'
+                            : 'border-theme-border bg-theme-card'
+                        }`}
+                      >
+                        {active && <Check className="w-3 h-3" />}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           {/* View Days Limit */}

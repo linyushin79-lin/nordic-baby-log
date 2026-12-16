@@ -61,6 +61,8 @@ export type CustomQuickTagsMap = Partial<Record<QuickTagCategory, string[]>>;
 export type MemberRole = 'admin' | 'collaborator' | 'viewer';
 export type MemberStatus = 'active' | 'disabled';
 export type ViewDaysLimit = number | null;
+export type PrimaryAllowedTab = 'daily' | 'album' | 'analytics' | 'health';
+export type AllowedTabCode = PrimaryAllowedTab | 'settings';
 
 export interface FamilyMember {
   id: string;
@@ -69,6 +71,7 @@ export interface FamilyMember {
   status: MemberStatus;
   viewDaysLimit: ViewDaysLimit; // null = unlimited; admin is always null
   token: string;
+  allowedTabs?: AllowedTabCode[]; // ['daily', 'album', 'analytics', 'health'] (+ 'settings' for admin)
   adminNote?: string;
   createdAt: string;
 }
@@ -79,6 +82,7 @@ export interface InviteSession {
   fallbackName?: string;
   fallbackRole?: MemberRole;
   fallbackDays?: ViewDaysLimit;
+  fallbackAllowedTabs?: AllowedTabCode[];
 }
 
 export interface BaseLogItem {

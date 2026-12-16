@@ -1,21 +1,19 @@
 export const GAS_BACKEND_CODE = `/**
  * 寶寶成長日誌（Nordic Baby Log）Google Apps Script 雲端同步後端
- * 含：一鍵建表 setupAll、Members 金鑰權限驗證（admin / collaborator / viewer）、私人 Google Drive 照片自動備份
+ * 含：一鍵建表 setupAll、Members 金鑰與分頁權限驗證（allowedTabs）、私人 Google Drive 照片自動備份
  */
 
 const SHEET_STATE = 'NordicBabyState';
 const SHEET_LOGS = 'DailyLogs';
 const SHEET_MEMBERS = 'Members';
 const DRIVE_FOLDER_NAME = 'NordicBabyLog_Photos';
+const ALL_TABS = ['daily', 'album', 'analytics', 'health', 'settings'];
 
 function generateKey_(prefix) {
   const raw = Utilities.getUuid().replace(/-/g, '').slice(0, 12);
   return (prefix || 'key') + '-' + raw;
 }
 
-/**
- * 步驟 2 請選擇此函式並按「▶ 執行」：一鍵建立所有分頁、預設成員金鑰與照片資料夾
- */
 function setupAll() {
   const sheets = getOrCreateSheets_();
   getOrCreatePhotoFolder_();
@@ -24,17 +22,9 @@ function setupAll() {
   const memberSheet = sheets.memberSheet;
   if (memberSheet.getLastRow() <= 1) {
     const nowIso = new Date().toISOString();
-    memberSheet.getRange(2, 1, 10, 7).setValues([
-      ['mem-mom', '媽媽', 'admin', 'active', '不限', generateKey_('adm-mom'), nowIso],
-      ['mem-dad', '爸爸', 'admin', 'active', '不限', generateKey_('adm-dad'), nowIso],
-      ['mem-agong', '阿公', 'viewer', 'active', '不限', generateKey_('view-agong'), nowIso],
-      ['mem-ama', '阿嬤', 'viewer', 'active', '不限', generateKey_('view-ama'), nowIso],
-      ['mem-waigong', '外公', 'viewer', 'active', '不限', generateKey_('view-waigong'), nowIso],
-      ['mem-waipo', '外婆', 'viewer', 'active', '不限', generateKey_('view-waipo'), nowIso],
-      ['mem-uncle-p', '叔叔', 'viewer', 'active', '不限', generateKey_('view-uncle1'), nowIso],
-      ['mem-uncle-m', '舅舅', 'viewer', 'active', '不限', generateKey_('view-uncle2'), nowIso],
-      ['mem-aunt-m', '阿姨', 'viewer', 'active', '不限', generateKey_('view-aunt1'), nowIso],
-      ['mem-aunt-p', '姑姑', 'viewer', 'active', '不限', generateKey_('view-aunt2'), nowIso],
+    memberSheet.getRange(2, 1, 2, 8).setValues([
+      ['mem-mom', '媽媽', 'admin', 'active', '不限', generateKey_('adm-mom'), nowIso, 'all'],
+      ['mem-dad', '爸爸', 'admin', 'active', '不限', generateKey_('adm-dad'), nowIso, 'all'],
     ]);
   }
   SpreadsheetApp.flush();
@@ -61,12 +51,24 @@ function getOrCreateSheets_() {
   let memberSheet = ss.getSheetByName(SHEET_MEMBERS);
   if (!memberSheet) {
     memberSheet = ss.insertSheet(SHEET_MEMBERS);
-    memberSheet.getRange(1, 1, 1, 7).setValues([
-      ['memberId', '成員名稱', '角色', '狀態', '可看天數', '專屬連線金鑰', '建立時間'],
+    memberSheet.getRange(1, 1, 1, 8).setValues([
+      ['memberId', '成員名稱', '角色', '狀態', '可看天數', '專屬連線金鑰', '建立時間', '允許分頁'],
     ]);
+  } else if (memberSheet.getLastColumn() < 8) {
+    memberSheet.getRange(1, 8).setValue('允許分頁');
   }
 
   return { stateSheet, logSheet, memberSheet };
+}
+
+function parseAllowedTabs_(rawVal, role) {
+  if (role === 'admin') return ALL_TABS.slice();
+  const str = String(rawVal || '').trim();
+  if (!str || str === 'all' || str === '全部') {
+    return role === 'viewer' ? ['daily', 'album'] : ['daily', 'album', 'analytics', 'health'];
+  }
+  const parsed = str.split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+  return parsed.length > 0 ? parsed : ['album'];
 }
 
 function validateAccessKey_(memberSheet, key) {
@@ -97,6 +99,7 @@ function validateAccessKey_(memberSheet, key) {
           status: 'active',
           viewDaysLimit: row[4] === '不限' || row[4] === '' ? null : Number(row[4]) || 7,
           token: rowKey,
+          allowedTabs: parseAllowedTabs_(row[7], role),
         },
       };
     }
@@ -123,6 +126,7 @@ function readAllMembersForAdmin_(memberSheet) {
       viewDaysLimit: row[4] === '不限' || row[4] === '' ? null : Number(row[4]) || 7,
       token: token,
       createdAt: String(row[6] || ''),
+      allowedTabs: parseAllowedTabs_(row[7], role),
     });
   }
   return list;
@@ -162,13 +166,9 @@ function fixExistingPhotosSharing() {
       const f = files.next();
       try {
         f.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
-      } catch (e) {
-        // 略過無權限修改的檔案
-      }
+      } catch (e) {}
     }
-  } catch (err) {
-    // 若 Drive 尚未授權則略過
-  }
+  } catch (err) {}
 }
 
 function saveBase64PhotoToDrive_(item) {
@@ -190,9 +190,7 @@ function saveBase64PhotoToDrive_(item) {
     const file = folder.createFile(blob);
     file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
     item.photoDriveUrl = 'https://lh3.googleusercontent.com/d/' + file.getId();
-  } catch (err) {
-    // 若 Drive 尚未授權，仍保留原本資料不中斷同步
-  }
+  } catch (err) {}
   return item;
 }
 
@@ -274,14 +272,12 @@ function doGet(e) {
       });
     }
 
-    // 僅管理員（爸爸、媽媽）拉取資料時，從 Members 分頁帶回最新成員名單與金鑰同步給前端
     if (!auth.member || auth.member.role === 'admin') {
       const sheetMembers = readAllMembersForAdmin_(memberSheet);
       if (sheetMembers.length > 0) {
         data.members = sheetMembers;
       }
     } else {
-      // 非管理員（僅檢視或一般協作者）隱藏其他成員金鑰清單
       delete data.members;
     }
 
@@ -301,7 +297,6 @@ function doPost(e) {
       return jsonResponse_({ ok: false, error: auth.error });
     }
 
-    // 後端權限防護：僅檢視（viewer）成員不可寫入或修改雲端資料
     if (auth.member && auth.member.role === 'viewer') {
       return jsonResponse_({ ok: false, error: '目前為「僅檢視」權限，無法新增或修改資料' });
     }
@@ -327,12 +322,14 @@ function doPost(e) {
       const jsonStr = JSON.stringify(snapshot);
       writeStateSnapshot_(stateSheet, jsonStr);
 
-      // 同步成員與連線金鑰至 Members 分頁（支援 admin / collaborator / viewer，並保留原本已驗證金鑰不遺失）
       if (Array.isArray(snapshot.members) && snapshot.members.length > 0 && (!auth.member || auth.member.role === 'admin')) {
         const hasCurrentKey = !reqKey || snapshot.members.some(function (m) { return m.token === reqKey; });
-        const memberRows = [['memberId', '成員名稱', '角色', '狀態', '可看天數', '專屬連線金鑰', '建立時間']];
+        const memberRows = [['memberId', '成員名稱', '角色', '狀態', '可看天數', '專屬連線金鑰', '建立時間', '允許分頁']];
         snapshot.members.forEach(function (m) {
           const mRole = m.role === 'admin' ? 'admin' : m.role === 'viewer' ? 'viewer' : 'collaborator';
+          const tabsStr = mRole === 'admin'
+            ? 'all'
+            : (Array.isArray(m.allowedTabs) && m.allowedTabs.length > 0 ? m.allowedTabs.join(',') : 'daily,album');
           memberRows.push([
             m.id || '',
             m.name || '',
@@ -341,6 +338,7 @@ function doPost(e) {
             mRole === 'admin' || m.viewDaysLimit === null || m.viewDaysLimit === '' ? '不限' : String(m.viewDaysLimit),
             m.token || '',
             m.createdAt || '',
+            tabsStr,
           ]);
         });
         if (!hasCurrentKey && auth.member) {
@@ -352,13 +350,13 @@ function doPost(e) {
             '不限',
             reqKey,
             new Date().toISOString(),
+            'all',
           ]);
         }
         memberSheet.clearContents();
-        memberSheet.getRange(1, 1, memberRows.length, 7).setValues(memberRows);
+        memberSheet.getRange(1, 1, memberRows.length, 8).setValues(memberRows);
       }
 
-      // 展開至 DailyLogs 分頁（支援 9 大紀錄、混餵與 Drive 照片連結）
       if (Array.isArray(snapshot.logs)) {
         logSheet.clearContents();
         const rows = [['id', 'timestamp', 'type', 'caregiver', 'summary', 'photoDriveUrl', 'rawJson']];

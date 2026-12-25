@@ -33,10 +33,11 @@ function createBuildVersionMeta() {
     }
   }
 
-  const version =
+  const rawVersion =
     typeof raw.version === 'string' && raw.version.trim()
       ? raw.version.trim()
       : fallbackVersion;
+  const version = `v${rawVersion.replace(/^v+/i, '')}`;
   const releaseDate =
     typeof raw.releaseDate === 'string' && raw.releaseDate.trim()
       ? raw.releaseDate.trim()
@@ -128,6 +129,8 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          cacheId: `nordic-baby-log-${versionMeta.version}`,
+          clientsClaim: true,
           cleanupOutdatedCaches: true,
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],

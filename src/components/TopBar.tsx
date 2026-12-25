@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  ChevronDown,
   Cloud,
   CloudOff,
   Moon,
@@ -23,6 +24,8 @@ interface TopBarProps {
   themeMode: ThemeMode;
   isDark: boolean;
   activeTheme: ThemePalette;
+  workspaceCount?: number;
+  onOpenWorkspaceSwitcher?: () => void;
   onCycleTheme: () => void;
   onOpenThemePicker: () => void;
   onSyncBadgeClick: () => void;
@@ -40,6 +43,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   themeMode,
   isDark,
   activeTheme,
+  workspaceCount = 1,
+  onOpenWorkspaceSwitcher,
   onCycleTheme,
   onOpenThemePicker,
   onSyncBadgeClick,
@@ -107,10 +112,30 @@ export const TopBar: React.FC<TopBarProps> = ({
   return (
     <header className="sticky top-0 z-30 h-14 px-4 flex items-center justify-between gap-2 bg-theme-bg/94 backdrop-blur-md border-b border-theme-border">
       <div className="min-w-0 flex-1">
-        <div className="flex items-baseline gap-2">
-          <h1 className="text-base font-bold tracking-tight text-theme-text truncate">
-            {profile.name}
-          </h1>
+        <div className="flex items-center gap-1.5 min-w-0">
+          {onOpenWorkspaceSwitcher ? (
+            <button
+              type="button"
+              onClick={onOpenWorkspaceSwitcher}
+              aria-label={`切換寶寶空間（目前：${profile.name}，共 ${workspaceCount} 個空間）`}
+              title="切換或加入其他寶寶空間"
+              className="inline-flex items-center gap-1 px-2 py-0.5 -ml-2 rounded-xl hover:bg-theme-hover active:scale-95 transition-all min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-theme-accent"
+            >
+              <h1 className="text-base font-bold tracking-tight text-theme-text truncate">
+                {profile.name}
+              </h1>
+              <ChevronDown className="w-3.5 h-3.5 text-theme-muted shrink-0" />
+              {workspaceCount > 1 && (
+                <span className="px-1.5 py-0.2 rounded-full bg-theme-accent/15 text-theme-accent-strong text-[10px] font-num font-bold shrink-0">
+                  {workspaceCount}
+                </span>
+              )}
+            </button>
+          ) : (
+            <h1 className="text-base font-bold tracking-tight text-theme-text truncate">
+              {profile.name}
+            </h1>
+          )}
           <span className="text-xs text-theme-muted font-num whitespace-nowrap shrink-0">
             {age.daysLabel}
           </span>

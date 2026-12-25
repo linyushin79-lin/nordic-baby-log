@@ -152,6 +152,9 @@ export function enumerateDateKeys(startYmd: string, endYmd: string, maxDays = 60
 
 function getMilkMlForStats(item: MilkLogItem): number {
   if (item.method === 'breast_direct') return 0;
+  if (item.method === 'bottle_mixed') {
+    return item.amountMl ?? (item.breastMilkMl || 0) + (item.formulaMl || 0);
+  }
   if (item.method === 'mixed') {
     return (item.amountMl || 0) + (item.estimatedDirectMl || 0);
   }
@@ -162,6 +165,12 @@ function describeMilkBrief(item: MilkLogItem): string {
   if (item.method === 'breast_direct') {
     const totalMins = (item.leftMinutes || 0) + (item.rightMinutes || 0);
     return `親餵 ${totalMins} 分鐘`;
+  }
+  if (item.method === 'bottle_mixed') {
+    const bm = item.breastMilkMl || 0;
+    const fm = item.formulaMl || 0;
+    const total = item.amountMl ?? bm + fm;
+    return `瓶餵混餵：母乳 ${bm}ml + 配方奶 ${fm}ml（共 ${total}ml）`;
   }
   if (item.method === 'mixed') {
     const totalMins = (item.leftMinutes || 0) + (item.rightMinutes || 0);

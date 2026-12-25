@@ -34,6 +34,7 @@ import {
   UserPlus,
   Users,
 } from 'lucide-react';
+import { normalizeVersionTag } from '../data/appVersion';
 import { GAS_BACKEND_CODE } from '../data/gasTemplate';
 import { getDayThemeById, getNightThemeById } from '../data/themes';
 import {
@@ -54,6 +55,7 @@ import {
   MemberRole,
   NightThemeId,
   PrimaryAllowedTab,
+  SavedWorkspace,
   SyncStatus,
   ThemeMode,
   ViewDaysLimit,
@@ -123,9 +125,13 @@ interface FamilySyncTabProps {
   onResetChristmasAuto: () => void;
   onResetDemo: () => void;
   onArchiveAndClearDemo: () => Promise<{ ok: boolean; message: string }>;
+  workspaces: SavedWorkspace[];
+  activeWorkspaceId: string;
+  onOpenWorkspaceSwitcher: () => void;
   appVersion: string;
   remoteVersion: string | null;
   remoteTitle: string | null;
+  currentReleaseHighlights?: string[];
   hasAppUpdate: boolean;
   isCheckingUpdate: boolean;
   isUpdatingApp: boolean;
@@ -655,9 +661,13 @@ export const FamilySyncTab: React.FC<FamilySyncTabProps> = ({
   onResetChristmasAuto,
   onResetDemo,
   onArchiveAndClearDemo,
+  workspaces,
+  activeWorkspaceId,
+  onOpenWorkspaceSwitcher,
   appVersion,
   remoteVersion,
   remoteTitle,
+  currentReleaseHighlights = [],
   hasAppUpdate,
   isCheckingUpdate,
   isUpdatingApp,
@@ -944,8 +954,40 @@ export const FamilySyncTab: React.FC<FamilySyncTabProps> = ({
         ? '僅檢視親友'
         : '協作者（可記錄）';
 
+  const activeWorkspace = workspaces.find((w) => w.id === activeWorkspaceId) || workspaces[0];
+
   return (
     <div className="px-4 py-4 space-y-5">
+      {/* Section 0: Multi-Workspace Switcher Card (Available to All Roles) */}
+      <section className="rounded-2xl bg-theme-card border border-theme-border p-3.5 flex items-center justify-between gap-3">
+        <div className="min-w-0 flex-1 space-y-0.5">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <span className="text-xs font-bold text-theme-text truncate">
+              目前空間：{profile.name || activeWorkspace?.label || '我的寶寶空間'}
+            </span>
+            <span
+              className={`px-2 py-0.5 rounded-full border text-[10px] font-semibold whitespace-nowrap ${
+                ROLE_BADGE_META[currentRole].badgeClass
+              }`}
+            >
+              {ROLE_BADGE_META[currentRole].label}
+            </span>
+          </div>
+          <p className="text-[11px] text-theme-muted leading-snug font-num">
+            已儲存 {workspaces.length} 個寶寶空間 · 可隨時切換或加入其他家庭試算表
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={onOpenWorkspaceSwitcher}
+          className="min-h-[38px] px-3 rounded-xl bg-theme-accent/14 hover:bg-theme-accent/22 border border-theme-accent/35 text-theme-accent-strong text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 active:scale-95 transition-transform"
+        >
+          <span>切換空間</span>
+          <ChevronDown className="w-3.5 h-3.5" />
+        </button>
+      </section>
+
       {/* Personal Connection & Identity Card for Non-Admin (Viewer / Collaborator) or Active Invite Session */}
       {(isInviteMode || !isAdmin) && (
         <section
@@ -2191,12 +2233,15 @@ export const FamilySyncTab: React.FC<FamilySyncTabProps> = ({
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-xs font-bold text-theme-text font-num">
-                版本：v{appVersion}
+              <span className="text-xs font-bold text-theme-text">
+                版本資訊與更新內容
+              </span>
+              <span className="px-2 py-0.5 rounded-full bg-theme-soft border border-theme-border text-[10px] font-bold text-theme-text font-num">
+                {normalizeVersionTag(appVersion)}
               </span>
               {hasAppUpdate && (
                 <span className="px-2 py-0.5 rounded-full bg-theme-accent/15 text-theme-accent-strong text-[10px] font-bold">
-                  有新版本{remoteVersion ? ` (v${remoteVersion})` : ''}
+                  有新版本{remoteVersion ? ` (${normalizeVersionTag(remoteVersion)})` : ''}
                 </span>
               )}
             </div>
@@ -2209,6 +2254,33 @@ export const FamilySyncTab: React.FC<FamilySyncTabProps> = ({
             </p>
           </div>
         </div>
+
+        {currentReleaseHighlights.length > 0 && (
+          <div className="rounded-xl bg-theme-bg border border-theme-border/80 px-3 py-2.5 space-y-1.5">
+            <div className="text-[11px] font-bold text-theme-accent-strong">
+              本次 {normalizeVersionTag(appVersion)} 主要更新亮點
+            </div>
+            <ul className="space-y-1.5 text-[11px] text-theme-muted leading-relaxed">
+              {currentReleaseHighlights.map((item, idx) => {
+                const colonIdx = item.indexOf('：');
+                return (
+                  <li key={idx} className="leading-snug">
+                    {colonIdx > 0 ? (
+                      <>
+                        <strong className="font-semibold text-theme-text">
+                          {item.slice(0, colonIdx)}：
+                        </strong>
+                        {item.slice(colonIdx + 1)}
+                      </>
+                    ) : (
+                      item
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        )}
 
         <div className="flex items-center gap-2">
           <button
@@ -2242,6 +2314,10 @@ export const FamilySyncTab: React.FC<FamilySyncTabProps> = ({
             </button>
           )}
         </div>
+
+        <p className="text-[10.5px] text-theme-muted leading-relaxed pt-1 border-t border-theme-border/60">
+          本機快取自動保留各空間最新 200 筆以節省手機空間，完整歷史紀錄皆安全保存在各自的 Google 試算表中。
+        </p>
       </section>
 
       {/* Centered Confirmation Popup for Disconnecting Cloud Sync */}

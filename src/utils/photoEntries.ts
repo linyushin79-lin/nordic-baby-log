@@ -1,4 +1,4 @@
-import { DailyLogItem, LogType } from '../types/baby';
+import { DailyLogItem, LogType, PhotoComment } from '../types/baby';
 import {
   formatDateShort,
   formatDurationMinutes,
@@ -45,6 +45,7 @@ export interface PhotoEntry {
   customNote: string; // User-written custom caption / memo (empty string if none)
   captionOrTitle: string;
   fullNote: string;
+  comments: PhotoComment[];
 }
 
 const LOG_TYPE_LABEL: Record<LogType, string> = {
@@ -186,6 +187,12 @@ export function buildLogSummary(log: DailyLogItem): string {
         const total = (log.leftMinutes || 0) + (log.rightMinutes || 0);
         return `親餵母乳 ${total} 分鐘`;
       }
+      if (log.method === 'bottle_mixed') {
+        const bm = log.breastMilkMl || 0;
+        const fm = log.formulaMl || 0;
+        const total = log.amountMl ?? bm + fm;
+        return `瓶餵混餵：母乳 ${bm}ml + 配方奶 ${fm}ml（共 ${total}ml）`;
+      }
       if (log.method === 'mixed') {
         const total = (log.leftMinutes || 0) + (log.rightMinutes || 0);
         const suppLabel = log.supplementMethod === 'breast_bottle' ? '母乳' : '配方奶';
@@ -325,6 +332,31 @@ export function applyCaptionUpdateToLog(log: DailyLogItem, nextText: string): Da
   };
 }
 
+/**
+ * Updates both shooting timestamp and caption/note on a photo log item
+ * while preserving photoDriveUrl, photoDataUrl, comments, and babyId.
+ */
+export function applyPhotoUpdateToLog(
+  log: DailyLogItem,
+  updates: { timestamp: string; caption: string }
+): DailyLogItem {
+  const cleaned = updates.caption.trim();
+  const nextTimestamp = updates.timestamp || log.timestamp;
+  if (log.type === 'photo') {
+    return {
+      ...log,
+      timestamp: nextTimestamp,
+      caption: cleaned || undefined,
+      note: cleaned || undefined,
+    };
+  }
+  return {
+    ...log,
+    timestamp: nextTimestamp,
+    note: cleaned || undefined,
+  };
+}
+
 export function describeLogForNotification(item: DailyLogItem): {
   isPhoto: boolean;
   actionText: string;
@@ -350,6 +382,11 @@ export function describeLogForNotification(item: DailyLogItem): {
     let detail = '';
     if (item.method === 'breast_direct') {
       detail = `親餵 ${(item.leftMinutes || 0) + (item.rightMinutes || 0)} 分鐘`;
+    } else if (item.method === 'bottle_mixed') {
+      const bm = item.breastMilkMl || 0;
+      const fm = item.formulaMl || 0;
+      const total = item.amountMl ?? bm + fm;
+      detail = `瓶餵混餵：母乳 ${bm}ml + 配方奶 ${fm}ml（共 ${total}ml）`;
     } else if (item.method === 'mixed') {
       detail = `混餵 ${(item.leftMinutes || 0) + (item.rightMinutes || 0)} 分＋${item.amountMl || 0} ml`;
     } else {
@@ -445,6 +482,7 @@ export function extractPhotoEntries(logs: DailyLogItem[]): PhotoEntry[] {
       customNote,
       captionOrTitle,
       fullNote,
+      comments: Array.isArray(log.comments) ? log.comments : [],
     });
   }
   entries.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());

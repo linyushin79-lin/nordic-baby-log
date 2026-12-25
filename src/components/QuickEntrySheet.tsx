@@ -69,6 +69,8 @@ interface QuickEntrySheetProps {
   lastMilkDefaults?: {
     method: MilkMethod;
     amountMl?: number;
+    breastMilkMl?: number;
+    formulaMl?: number;
     supplementMethod?: 'formula' | 'breast_bottle';
     estimatedDirectMl?: number;
     leftMinutes?: number;
@@ -180,11 +182,14 @@ export const QuickEntrySheet: React.FC<QuickEntrySheetProps> = ({
   const [milkMethod, setMilkMethod] = useState<MilkMethod>('formula');
   const [supplementMethod, setSupplementMethod] = useState<'formula' | 'breast_bottle'>('formula');
   const [amountMlStr, setAmountMlStr] = useState<string>('120');
+  const [breastMilkMlStr, setBreastMilkMlStr] = useState<string>('60');
+  const [formulaMlStr, setFormulaMlStr] = useState<string>('60');
   const [estimatedDirectMlStr, setEstimatedDirectMlStr] = useState<string>('0');
   const [leftMinutes, setLeftMinutes] = useState<number>(10);
   const [rightMinutes, setRightMinutes] = useState<number>(10);
   const [nippleSize, setNippleSize] = useState<NippleSize>('S');
   const [brand, setBrand] = useState<string>('');
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
 
   // Diaper fields
   const [diaperKind, setDiaperKind] = useState<DiaperKind>('pee');
@@ -262,6 +267,7 @@ export const QuickEntrySheet: React.FC<QuickEntrySheetProps> = ({
       wasOpenRef.current = false;
       setManagingTagCategory(null);
       setTempReminderPanelOpen(false);
+      setConfirmingDelete(false);
       return;
     }
     // Never overwrite active form inputs while sheet is already open (e.g. during 20s background sync)
@@ -270,6 +276,7 @@ export const QuickEntrySheet: React.FC<QuickEntrySheetProps> = ({
 
     setManagingTagCategory(null);
     setTempReminderPanelOpen(false);
+    setConfirmingDelete(false);
     setPhotoError(null);
     const currentEditing = editingItemRef.current;
     const currSelectedDateKey = selectedDateKeyRef.current;
@@ -290,6 +297,8 @@ export const QuickEntrySheet: React.FC<QuickEntrySheetProps> = ({
         setMilkMethod(currentEditing.method);
         setSupplementMethod(currentEditing.supplementMethod ?? 'formula');
         setAmountMlStr(String(currentEditing.amountMl ?? 120));
+        setBreastMilkMlStr(String(currentEditing.breastMilkMl ?? 60));
+        setFormulaMlStr(String(currentEditing.formulaMl ?? 60));
         setEstimatedDirectMlStr(String(currentEditing.estimatedDirectMl ?? 0));
         setLeftMinutes(currentEditing.leftMinutes ?? 10);
         setRightMinutes(currentEditing.rightMinutes ?? 10);
@@ -321,6 +330,9 @@ export const QuickEntrySheet: React.FC<QuickEntrySheetProps> = ({
         setSymptomTags(currentEditing.symptomTags || []);
       } else if (currentEditing.type === 'photo') {
         setPhotoCaption(currentEditing.caption || '');
+        if (currentEditing.note && currentEditing.note === currentEditing.caption) {
+          setNote('');
+        }
       } else if (currentEditing.type === 'pump') {
         setPumpLeftMlStr(String(currentEditing.leftMl));
         setPumpRightMlStr(String(currentEditing.rightMl));
@@ -336,6 +348,8 @@ export const QuickEntrySheet: React.FC<QuickEntrySheetProps> = ({
       setMilkMethod(defaults?.method || 'formula');
       setSupplementMethod(defaults?.supplementMethod || 'formula');
       setAmountMlStr(String(defaults?.amountMl ?? 120));
+      setBreastMilkMlStr(String(defaults?.breastMilkMl ?? 60));
+      setFormulaMlStr(String(defaults?.formulaMl ?? 60));
       setEstimatedDirectMlStr(String(defaults?.estimatedDirectMl ?? 0));
       setLeftMinutes(defaults?.leftMinutes ?? 10);
       setRightMinutes(defaults?.rightMinutes ?? 10);
@@ -484,13 +498,20 @@ export const QuickEntrySheet: React.FC<QuickEntrySheetProps> = ({
     const photoFields = {
       photoDataUrl,
       photoDriveUrl,
+      ...(editingItem?.babyId ? { babyId: editingItem.babyId } : {}),
+      ...(editingItem?.comments ? { comments: editingItem.comments } : {}),
     };
 
     if (activeType === 'milk') {
       const isDirectOnly = milkMethod === 'breast_direct';
+      const isBottleMixed = milkMethod === 'bottle_mixed';
       const isMixed = milkMethod === 'mixed';
-      const showBrandField = milkMethod === 'formula' || isMixed;
-      const safeMl = parseClampedInt(amountMlStr, 0, 500, 120);
+      const showBrandField = milkMethod === 'formula' || isBottleMixed || isMixed;
+      const safeBreastMilkMl = parseClampedInt(breastMilkMlStr, 0, 500, 0);
+      const safeFormulaMl = parseClampedInt(formulaMlStr, 0, 500, 0);
+      const safeMl = isBottleMixed
+        ? safeBreastMilkMl + safeFormulaMl
+        : parseClampedInt(amountMlStr, 0, 500, 120);
       const safeEstDirectMl = parseClampedInt(estimatedDirectMlStr, 0, 300, 0);
       onSave({
         id,
@@ -499,6 +520,8 @@ export const QuickEntrySheet: React.FC<QuickEntrySheetProps> = ({
         caregiver: writer,
         method: milkMethod,
         amountMl: isDirectOnly ? undefined : safeMl,
+        breastMilkMl: isBottleMixed ? safeBreastMilkMl : undefined,
+        formulaMl: isBottleMixed ? safeFormulaMl : undefined,
         supplementMethod: isMixed ? supplementMethod : undefined,
         estimatedDirectMl: isMixed ? safeEstDirectMl : undefined,
         leftMinutes: isDirectOnly || isMixed ? leftMinutes : undefined,
@@ -634,13 +657,14 @@ export const QuickEntrySheet: React.FC<QuickEntrySheetProps> = ({
     }
 
     if (activeType === 'photo') {
+      const cleanedCaption = photoCaption.trim();
       onSave({
         id,
         type: 'photo',
         timestamp: timestampIso,
         caregiver: writer,
-        caption: photoCaption.trim() || '成長隨手拍',
-        note: cleanNote,
+        caption: cleanedCaption || '成長隨手拍',
+        note: cleanNote || (cleanedCaption ? cleanedCaption : undefined),
         ...photoFields,
       });
       onClose();
@@ -763,37 +787,186 @@ export const QuickEntrySheet: React.FC<QuickEntrySheetProps> = ({
               onSubmit={handleSubmit}
               className="flex-1 overflow-y-auto px-5 py-4 space-y-5"
             >
-          {/* 1. MILK FORM (Formula / Breast Bottle / Direct / Mixed) */}
+          {/* 1. MILK FORM (Formula / Breast Bottle / Bottle Mixed / Direct / Mixed) */}
           {activeType === 'milk' && (
             <>
               <div>
                 <label className="block text-xs font-medium text-theme-muted mb-2">
                   餵奶方式
                 </label>
-                <div className="grid grid-cols-4 gap-1 p-1 rounded-2xl bg-theme-soft">
-                  {(
-                    [
-                      { key: 'formula', label: '瓶餵配方奶' },
-                      { key: 'breast_bottle', label: '瓶餵母乳' },
-                      { key: 'breast_direct', label: '親餵' },
-                      { key: 'mixed', label: '混餵' },
-                    ] as const
-                  ).map((opt) => (
-                    <button
-                      key={opt.key}
-                      type="button"
-                      onClick={() => setMilkMethod(opt.key)}
-                      className={`min-h-[44px] px-1 rounded-xl text-[11px] sm:text-xs font-semibold transition-all whitespace-nowrap ${
-                        milkMethod === opt.key
-                          ? 'bg-theme-card text-theme-text shadow-xs'
-                          : 'text-theme-muted'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
+                <div className="p-1.5 rounded-2xl bg-theme-soft space-y-1.5">
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {(
+                      [
+                        { key: 'formula', label: '瓶餵配方奶' },
+                        { key: 'breast_bottle', label: '瓶餵母乳' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        onClick={() => setMilkMethod(opt.key)}
+                        className={`min-h-[42px] px-2 rounded-xl text-xs font-semibold transition-all whitespace-nowrap ${
+                          milkMethod === opt.key
+                            ? 'bg-theme-card text-theme-text shadow-xs'
+                            : 'text-theme-muted'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setMilkMethod('bottle_mixed')}
+                    className={`w-full min-h-[42px] px-3 rounded-xl text-xs font-semibold transition-all whitespace-nowrap ${
+                      milkMethod === 'bottle_mixed'
+                        ? 'bg-theme-card text-[#C88449] dark:text-[#E5AE7C] shadow-xs ring-1 ring-[#E09F67]/40'
+                        : 'text-theme-muted'
+                    }`}
+                  >
+                    瓶餵混餵（母乳+配方）
+                  </button>
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {(
+                      [
+                        { key: 'breast_direct', label: '親餵' },
+                        { key: 'mixed', label: '親餵＋補瓶' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        onClick={() => setMilkMethod(opt.key)}
+                        className={`min-h-[42px] px-2 rounded-xl text-xs font-semibold transition-all whitespace-nowrap ${
+                          milkMethod === opt.key
+                            ? 'bg-theme-card text-theme-text shadow-xs'
+                            : 'text-theme-muted'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
+
+              {/* Dual-input Bottle Mixed section (瓶餵母乳 + 配方奶, live auto-sum) */}
+              {milkMethod === 'bottle_mixed' && (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-2 gap-3">
+                    {[
+                      {
+                        id: 'bottle-mixed-breast-ml',
+                        label: '瓶餵母乳（ml）',
+                        valStr: breastMilkMlStr,
+                        setStr: setBreastMilkMlStr,
+                        accentText: 'text-[#6B9080] dark:text-[#8FB9A7]',
+                        accentBorder: 'focus:border-[#6B9080] focus:ring-[#6B9080]/30',
+                        plusSoft: 'bg-[#6B9080]/14 dark:bg-[#7FA393]/18 text-[#486B5C] dark:text-[#A5CCB9]',
+                        plusStrong: 'bg-[#6B9080]/22 dark:bg-[#7FA393]/26 text-[#3E5E50] dark:text-[#BCE0CE]',
+                      },
+                      {
+                        id: 'bottle-mixed-formula-ml',
+                        label: '配方奶（ml）',
+                        valStr: formulaMlStr,
+                        setStr: setFormulaMlStr,
+                        accentText: 'text-[#E09F67] dark:text-[#D89D6A]',
+                        accentBorder: 'focus:border-[#E09F67] focus:ring-[#E09F67]/30',
+                        plusSoft: 'bg-[#E09F67]/14 dark:bg-[#D89D6A]/18 text-[#B87339] dark:text-[#EBB889]',
+                        plusStrong: 'bg-[#E09F67]/22 dark:bg-[#D89D6A]/26 text-[#9E5F29] dark:text-[#F2C79D]',
+                      },
+                    ].map((field) => {
+                      const valNum = parseClampedInt(field.valStr, 0, 500, 0);
+                      return (
+                        <div
+                          key={field.id}
+                          className="rounded-2xl bg-theme-card border border-theme-border p-3 text-center space-y-2.5"
+                        >
+                          <label
+                            htmlFor={field.id}
+                            className="block text-xs font-semibold text-theme-muted"
+                          >
+                            {field.label}
+                          </label>
+
+                          <div className="relative">
+                            <input
+                              id={field.id}
+                              type="text"
+                              inputMode="numeric"
+                              value={field.valStr}
+                              placeholder="0"
+                              onChange={(e) => field.setStr(sanitizeInt(e.target.value))}
+                              onBlur={() =>
+                                field.setStr(String(parseClampedInt(field.valStr, 0, 500, 0)))
+                              }
+                              aria-label={field.label}
+                              className={`w-full py-1.5 px-2 rounded-xl bg-theme-bg/70 border border-theme-border text-center text-2xl font-bold font-num focus:outline-none focus:ring-2 ${field.accentText} ${field.accentBorder}`}
+                            />
+                          </div>
+
+                          <div className="space-y-1.5">
+                            <div className="grid grid-cols-2 gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => field.setStr(String(Math.max(0, valNum - 5)))}
+                                className="min-h-[38px] rounded-xl bg-theme-bg border border-theme-border text-xs font-num font-bold text-theme-text active:scale-95 transition-transform"
+                              >
+                                -5
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => field.setStr(String(Math.min(500, valNum + 5)))}
+                                className={`min-h-[38px] rounded-xl text-xs font-num font-bold active:scale-95 transition-transform ${field.plusSoft}`}
+                              >
+                                +5
+                              </button>
+                            </div>
+                            <div className="grid grid-cols-2 gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => field.setStr(String(Math.max(0, valNum - 10)))}
+                                className="min-h-[38px] rounded-xl bg-theme-bg border border-theme-border text-xs font-num font-bold text-theme-text active:scale-95 transition-transform"
+                              >
+                                -10
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => field.setStr(String(Math.min(500, valNum + 10)))}
+                                className={`min-h-[38px] rounded-xl text-xs font-num font-bold active:scale-95 transition-transform ${field.plusStrong}`}
+                              >
+                                +10
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Prominent Auto-Sum Total Readout */}
+                  <div className="rounded-2xl bg-[#E09F67]/14 dark:bg-[#D89D6A]/18 border border-[#E09F67]/45 px-4 py-3 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-[#9A5B25] dark:text-[#F0C196]">
+                        本次總量（自動加總寫入當日總奶量）
+                      </div>
+                      <div className="text-[11px] font-num text-theme-muted mt-0.5">
+                        母乳 {parseClampedInt(breastMilkMlStr, 0, 500, 0)}ml + 配方奶{' '}
+                        {parseClampedInt(formulaMlStr, 0, 500, 0)}ml
+                      </div>
+                    </div>
+                    <div className="text-xl font-extrabold font-num text-[#C88449] dark:text-[#F2C399] whitespace-nowrap shrink-0">
+                      本次總量：
+                      {parseClampedInt(breastMilkMlStr, 0, 500, 0) +
+                        parseClampedInt(formulaMlStr, 0, 500, 0)}{' '}
+                      ml
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {/* Direct nursing section (shown for pure 親餵 or 混餵) */}
               {(milkMethod === 'breast_direct' || milkMethod === 'mixed') && (
@@ -889,7 +1062,7 @@ export const QuickEntrySheet: React.FC<QuickEntrySheetProps> = ({
               )}
 
               {/* Bottle / Supplement bottle section (shown for 瓶餵配方奶, 瓶餵母乳, or 混餵) */}
-              {milkMethod !== 'breast_direct' && (
+              {milkMethod !== 'breast_direct' && milkMethod !== 'bottle_mixed' && (
                 <div className="rounded-2xl bg-theme-card border border-theme-border p-4 space-y-4">
                   {milkMethod === 'mixed' && (
                     <div className="space-y-2 pb-3 border-b border-theme-border">
@@ -1019,7 +1192,7 @@ export const QuickEntrySheet: React.FC<QuickEntrySheetProps> = ({
                 </div>
               )}
 
-              {(milkMethod === 'formula' || milkMethod === 'mixed') && (
+              {(milkMethod === 'formula' || milkMethod === 'bottle_mixed' || milkMethod === 'mixed') && (
                 <div>
                   <QuickTagSectionHeader
                     label="配方奶品牌 / 常用型號"
@@ -2155,7 +2328,11 @@ export const QuickEntrySheet: React.FC<QuickEntrySheetProps> = ({
                 <div>
                   <label className="flex items-center gap-1.5 text-xs font-medium text-theme-muted mb-1.5">
                     <Clock className="w-3.5 h-3.5" />
-                    <span>紀錄時間（支援補登過去時間）</span>
+                    <span>
+                      {activeType === 'photo'
+                        ? '拍攝日期與時間（修改後將自動歸位對應月份）'
+                        : '紀錄時間（支援補登過去時間）'}
+                    </span>
                   </label>
                   <input
                     type="datetime-local"
@@ -2180,28 +2357,55 @@ export const QuickEntrySheet: React.FC<QuickEntrySheetProps> = ({
                 />
               </div>
 
-              {/* Footer Actions */}
-              <div className="pt-2 pb-safe flex items-center gap-2.5">
-                {editingItem && (
+              {/* Footer Actions (with 2-step delete confirmation) */}
+              {editingItem && confirmingDelete ? (
+                <div className="pt-2 pb-safe rounded-2xl bg-[#D68C7C]/12 border border-[#D68C7C]/40 p-3 space-y-2.5">
+                  <p className="text-xs font-semibold text-[#B85745] dark:text-[#F0A595]">
+                    {activeType === 'photo'
+                      ? '確定要刪除這張隨手拍照片嗎？刪除後將從時間軸與相簿移除並同步雲端。'
+                      : '確定要刪除這筆紀錄嗎？刪除後將同步移除雲端資料。'}
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmingDelete(false)}
+                      className="flex-1 min-h-[44px] rounded-xl bg-theme-card border border-theme-border text-xs font-semibold text-theme-muted"
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onDelete(editingItem.id);
+                        setConfirmingDelete(false);
+                        onClose();
+                      }}
+                      className="flex-1 min-h-[44px] rounded-xl bg-[#D68C7C] text-white text-xs font-bold active:scale-95 transition-transform"
+                    >
+                      確認刪除
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="pt-2 pb-safe flex items-center gap-2.5">
+                  {editingItem && (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmingDelete(true)}
+                      className="min-h-[50px] px-4 rounded-2xl bg-[#D68C7C]/15 text-[#B85745] dark:text-[#F0A595] font-semibold text-sm flex items-center justify-center gap-1.5 active:scale-95 transition-transform"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                      <span>刪除</span>
+                    </button>
+                  )}
                   <button
-                    type="button"
-                    onClick={() => {
-                      onDelete(editingItem.id);
-                      onClose();
-                    }}
-                    className="min-h-[50px] px-4 rounded-2xl bg-[#D68C7C]/15 text-[#B85745] dark:text-[#F0A595] font-semibold text-sm flex items-center justify-center gap-1.5 active:scale-95 transition-transform"
+                    type="submit"
+                    className="flex-1 min-h-[50px] rounded-2xl bg-theme-accent text-white font-semibold text-base active:scale-[0.98] transition-transform"
                   >
-                    <Trash2 className="w-4 h-4" />
-                    <span>刪除</span>
+                    {editingItem ? '儲存修改' : '儲存紀錄'}
                   </button>
-                )}
-                <button
-                  type="submit"
-                  className="flex-1 min-h-[50px] rounded-2xl bg-theme-accent text-white font-semibold text-base active:scale-[0.98] transition-transform"
-                >
-                  {editingItem ? '儲存修改' : '儲存紀錄'}
-                </button>
-              </div>
+                </div>
+              )}
             </>
           )}
         </form>

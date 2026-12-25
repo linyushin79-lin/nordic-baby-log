@@ -18,7 +18,7 @@ export type NightThemeId =
 
 export type BabyGender = 'boy' | 'girl';
 
-export type MilkMethod = 'formula' | 'breast_bottle' | 'breast_direct' | 'mixed';
+export type MilkMethod = 'formula' | 'breast_bottle' | 'bottle_mixed' | 'breast_direct' | 'mixed';
 export type NippleSize = 'SS' | 'S' | 'M' | '';
 
 export type DiaperKind = 'pee' | 'poop' | 'both';
@@ -85,6 +85,32 @@ export interface InviteSession {
   fallbackAllowedTabs?: AllowedTabCode[];
 }
 
+export interface SavedWorkspace {
+  id: string;
+  label: string;
+  gasUrl: string;
+  accessKey: string;
+  role: MemberRole;
+  lastSyncedAt: string | null;
+}
+
+export interface PendingWorkspaceInvite {
+  inviteUrl: string;
+  inviteKey: string;
+  inviteName: string;
+  inviteRoleLabel: string;
+  inviteRole: MemberRole;
+}
+
+export interface PhotoComment {
+  id: string;
+  author: string;
+  authorId: string;
+  text: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface BaseLogItem {
   id: string;
   babyId?: string;
@@ -94,13 +120,16 @@ export interface BaseLogItem {
   note?: string;
   photoDataUrl?: string; // Compressed Base64 JPEG (preview + upload to GAS Drive)
   photoDriveUrl?: string; // Stored Google Drive link after cloud upload
+  comments?: PhotoComment[]; // Photo comments synced via independent GAS comment actions
   isDemo?: boolean; // Marks local Demo Mode entries so they are never synced to cloud
 }
 
 export interface MilkLogItem extends BaseLogItem {
   type: 'milk';
   method: MilkMethod;
-  amountMl?: number; // for formula / breast_bottle / mixed supplement bottle ml
+  amountMl?: number; // for formula / breast_bottle / bottle_mixed total / mixed supplement bottle ml
+  breastMilkMl?: number; // for bottle_mixed (瓶餵母乳 ml)
+  formulaMl?: number; // for bottle_mixed (配方奶 ml)
   supplementMethod?: 'formula' | 'breast_bottle'; // for mixed feeding supplement bottle type
   estimatedDirectMl?: number; // optional estimated direct nursing ml for mixed feeding (default 0)
   leftMinutes?: number; // for breast_direct / mixed

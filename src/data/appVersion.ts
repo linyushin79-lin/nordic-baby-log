@@ -7,23 +7,39 @@ export interface AppReleaseInfo {
   buildTime?: string;
 }
 
+/**
+ * Single source of truth for the currently bundled app version.
+ * Kept strictly in sync with public/version.json and the Service Worker cache name.
+ */
+export const APP_VERSION = 'v2.6.0';
+
+/**
+ * Normalizes any version string ("2.6.0" or "v2.6.0") to canonical "v2.6.0" format.
+ */
+export function normalizeVersionTag(raw?: string | null): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return APP_VERSION;
+  const stripped = trimmed.replace(/^v+/i, '');
+  return stripped ? `v${stripped}` : APP_VERSION;
+}
+
 const FALLBACK_RELEASE: AppReleaseInfo = {
-  version: '2026.12.16',
-  releaseDate: '2026/12/16',
-  title: '🎄 聖誕限定版＆成長醫療大升級',
+  version: APP_VERSION,
+  releaseDate: '2026/12/25',
+  title: '🍼 支援瓶餵混餵・📸 照片可改日期・💬 相簿留言與多家庭切換',
   highlights: [
-    '🎄 2026 聖誕限定主題（12/16–1/1 自動啟用）：寶寶頭像聖誕帽、飄雪動畫與底部導覽列節慶裝飾',
-    '📸 寶寶相簿故事時間軸：拍立得卡片設計，支援點開照片直接補寫或編輯紀念備註',
-    '📏 衛福部生長曲線擴充 1–2 歲切換，新增就醫紀錄可同步記錄身高、體重、頭圍與胸圍',
-    '💉 內建台灣兒童健康手冊 7 次健兒門診與公費疫苗自動排程提醒及打卡',
-    '🔔 協作新增即時通知、斷開連線防呆確認與分頁切換自動置頂',
+    '🍼 喝奶支援「瓶餵混餵」：可同時輸入母乳與配方奶量並自動加總總奶量',
+    '📸 隨手拍支援編輯日期與刪除：補傳照片也能改回正確拍攝時間並自動歸位',
+    '💬 寶寶相簿「照片留言互動」：親友可於照片下留言，管理員即時收到新留言通知',
+    '👨‍👩‍👧‍👦 多家庭／多寶寶空間切換器：支援一鍵切換自家與親友寶寶空間及 LINE 邀請連結',
+    '🔒 彈性分頁權限（allowedTabs）：可針對不同成員自由勾選允許查看的分頁',
   ],
 };
 
 export const CURRENT_APP_RELEASE: AppReleaseInfo =
   typeof __APP_RELEASE__ !== 'undefined' && __APP_RELEASE__?.version
     ? {
-        version: __APP_RELEASE__.version,
+        version: normalizeVersionTag(__APP_RELEASE__.version),
         releaseDate: __APP_RELEASE__.releaseDate || FALLBACK_RELEASE.releaseDate,
         title: __APP_RELEASE__.title || FALLBACK_RELEASE.title,
         highlights:

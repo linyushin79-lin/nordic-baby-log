@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Bell, Camera, Eye, MessageCircle, WifiOff, X } from 'lucide-react';
 import { AnalyticsTab } from './components/AnalyticsTab';
-import { BabyAlbumTab } from './components/BabyAlbumTab';
+import { AlbumExternalJumpTarget, BabyAlbumTab } from './components/BabyAlbumTab';
 import { BabyProfileModal } from './components/BabyProfileModal';
 import { BabySwitcherBar } from './components/BabySwitcherBar';
 import { BottomNav } from './components/BottomNav';
@@ -10,13 +10,18 @@ import { DailyLogTab } from './components/DailyLogTab';
 import { DisabledAccessScreen } from './components/DisabledAccessScreen';
 import { FamilySyncTab } from './components/FamilySyncTab';
 import { GrowthHealthTab } from './components/GrowthHealthTab';
+import { InviteConfirmModal } from './components/InviteConfirmModal';
 import { MemberModal } from './components/MemberModal';
+import { PhotoCommentsSheet } from './components/PhotoCommentsSheet';
+import { PhotoDeleteConfirmModal, PhotoEditModal } from './components/PhotoEditModal';
 import { PhotoLightboxModal } from './components/PhotoLightboxModal';
 import { QuickEntrySheet } from './components/QuickEntrySheet';
 import { ThemePickerModal } from './components/ThemePickerModal';
 import { TopBar } from './components/TopBar';
 import { UpdatePromptBanner } from './components/UpdatePromptBanner';
 import { WhatsNewModal } from './components/WhatsNewModal';
+import { WorkspaceSwitcherModal } from './components/WorkspaceSwitcherModal';
+import { normalizeVersionTag } from './data/appVersion';
 import { getDayThemeById, getNightThemeById } from './data/themes';
 import { useAppUpdate } from './hooks/useAppUpdate';
 import { mapAllowedTabsToNavTabKeys, useBabyStore } from './hooks/useBabyStore';
@@ -39,8 +44,10 @@ import { toLocalDateKey } from './utils/formatters';
 import { handleDriveImageError } from './utils/imageCompress';
 import {
   applyCaptionUpdateToLog,
+  applyPhotoUpdateToLog,
   buildLineShareUrl,
   extractPhotoEntries,
+  PhotoEntry,
 } from './utils/photoEntries';
 
 interface ToastState {
@@ -73,8 +80,14 @@ export default function App() {
   const [memberModalOpen, setMemberModalOpen] = useState(false);
   const [editingMember, setEditingMember] = useState<FamilyMember | null>(null);
   const [themePickerOpen, setThemePickerOpen] = useState(false);
+  const [workspaceSwitcherOpen, setWorkspaceSwitcherOpen] = useState(false);
+  const [joiningInvite, setJoiningInvite] = useState(false);
 
   const [collabLightboxIndex, setCollabLightboxIndex] = useState<number | null>(null);
+  const [collabCommentsPhotoId, setCollabCommentsPhotoId] = useState<string | null>(null);
+  const [collabEditingPhoto, setCollabEditingPhoto] = useState<PhotoEntry | null>(null);
+  const [collabDeletingPhoto, setCollabDeletingPhoto] = useState<PhotoEntry | null>(null);
+  const [albumJumpTarget, setAlbumJumpTarget] = useState<AlbumExternalJumpTarget | null>(null);
   const [isPhotoCaptionEditing, setIsPhotoCaptionEditing] = useState(false);
   const [isWellBabyScheduleEditing, setIsWellBabyScheduleEditing] = useState(false);
   const [snowBurstKey, setSnowBurstKey] = useState(0);
@@ -84,19 +97,29 @@ export default function App() {
   const appUpdate = useAppUpdate();
   const caregiverRef = useRef('媽媽');
   const roleRef = useRef<MemberRole>('admin');
+  const memberIdRef = useRef<string>('');
   const babyNameRef = useRef('寶寶');
 
-  const { processPulledLogs, activeBanner, dismissBanner } = collabNotify;
+  const { processPulledLogs, markLocalCommentSeen, activeBanner, dismissBanner } = collabNotify;
 
   const handleCloudPullData = useCallback(
-    (pulledLogs: DailyLogItem[], info: { isReset: boolean }) => {
+    (pulledLogs: DailyLogItem[], info: { isReset: boolean; workspaceId: string }) => {
       processPulledLogs(pulledLogs, caregiverRef.current, {
         isReset: info.isReset,
         role: roleRef.current,
         babyName: babyNameRef.current,
+        currentMemberId: memberIdRef.current,
+        workspaceId: info.workspaceId,
       });
     },
     [processPulledLogs]
+  );
+
+  const handleLocalCommentsSaved = useCallback(
+    (commentIds: string[], workspaceId: string) => {
+      markLocalCommentSeen(commentIds, workspaceId);
+    },
+    [markLocalCommentSeen]
   );
 
   const isAnyEditModalOpen =
@@ -104,13 +127,18 @@ export default function App() {
     babyModalOpen ||
     memberModalOpen ||
     isPhotoCaptionEditing ||
-    isWellBabyScheduleEditing;
+    isWellBabyScheduleEditing ||
+    collabCommentsPhotoId !== null ||
+    collabEditingPhoto !== null ||
+    collabDeletingPhoto !== null;
   const store = useBabyStore({
     pauseBackgroundSync: isAnyEditModalOpen,
     onCloudPullData: handleCloudPullData,
+    onLocalCommentsSaved: handleLocalCommentsSaved,
   });
   caregiverRef.current = store.caregiver;
   roleRef.current = store.currentRole;
+  memberIdRef.current = store.currentMemberId;
   babyNameRef.current = store.activeBaby.name;
   const isViewer = store.currentRole === 'viewer';
 
@@ -215,6 +243,8 @@ export default function App() {
     return {
       method: latest.method,
       amountMl: latest.amountMl,
+      breastMilkMl: latest.breastMilkMl,
+      formulaMl: latest.formulaMl,
       supplementMethod: latest.supplementMethod,
       estimatedDirectMl: latest.estimatedDirectMl,
       leftMinutes: latest.leftMinutes,
@@ -267,7 +297,7 @@ export default function App() {
     if (isViewer) return;
     const isNew = !editingItem;
     store.upsertLog(item);
-    collabNotify.markLocalSaveSeen(item.timestamp);
+    collabNotify.markLocalSaveSeen(item.timestamp, store.activeWorkspaceId);
     showToast(
       isNew ? '已儲存新紀錄' : '已更新紀錄',
       isNew ? maybeLineShareUrl(item) : undefined
@@ -284,14 +314,29 @@ export default function App() {
     if (isViewer) return;
     const updated = applyCaptionUpdateToLog(log, nextNote);
     store.upsertLog(updated);
-    collabNotify.markLocalSaveSeen(updated.timestamp);
+    collabNotify.markLocalSaveSeen(updated.timestamp, store.activeWorkspaceId);
     showToast(store.isCloudMode ? '已儲存照片備註並同步至雲端' : '已儲存照片備註');
+  };
+
+  const handleUpdatePhoto = (
+    log: DailyLogItem,
+    updates: { timestamp: string; caption: string }
+  ) => {
+    if (isViewer) return;
+    const updated = applyPhotoUpdateToLog(log, updates);
+    store.upsertLog(updated);
+    collabNotify.markLocalSaveSeen(updated.timestamp, store.activeWorkspaceId);
+    showToast(
+      store.isCloudMode
+        ? '已更新照片日期與備註並同步至雲端'
+        : '已更新照片日期與備註並重新排序'
+    );
   };
 
   const handleQuickRepeatMilk = (item: MilkLogItem) => {
     if (isViewer) return;
     store.upsertLog(item);
-    collabNotify.markLocalSaveSeen(item.timestamp);
+    collabNotify.markLocalSaveSeen(item.timestamp, store.activeWorkspaceId);
     showToast('已快速寫入一餐相同規格', maybeLineShareUrl(item));
   };
 
@@ -316,7 +361,7 @@ export default function App() {
       dosage: isBioGaia ? '5 滴 (含 D3 400 IU)' : isD3 ? '1 滴 (400 IU)' : '每日 1 次',
     };
     store.upsertLog(log);
-    collabNotify.markLocalSaveSeen(log.timestamp);
+    collabNotify.markLocalSaveSeen(log.timestamp, store.activeWorkspaceId);
     showToast(`已完成「${supplementName}」打卡！`, maybeLineShareUrl(log));
   };
 
@@ -330,7 +375,7 @@ export default function App() {
     if (isViewer) return;
     const saved = store.stopSleepTimer(note);
     if (saved) {
-      collabNotify.markLocalSaveSeen(saved.timestamp);
+      collabNotify.markLocalSaveSeen(saved.timestamp, store.activeWorkspaceId);
       showToast('已結束計時並儲存睡眠紀錄', maybeLineShareUrl(saved));
     }
   };
@@ -339,6 +384,21 @@ export default function App() {
     const alert = collabNotify.activeBanner;
     if (!alert) return;
     collabNotify.dismissBanner();
+
+    // New comment toast -> switch to Baby Album, open photo Lightbox, and auto-expand comments drawer
+    if (alert.isComment && alert.commentLogId) {
+      if (store.allowedNavTabs.includes('album')) {
+        setActiveTab('album');
+        setAlbumJumpTarget({ logId: alert.commentLogId, openComments: true });
+        return;
+      }
+      const idx = allActiveBabyPhotos.findIndex((p) => p.id === alert.commentLogId);
+      if (idx >= 0) {
+        setCollabLightboxIndex(idx);
+        setCollabCommentsPhotoId(alert.commentLogId);
+      }
+      return;
+    }
 
     if (alert.isPhoto) {
       const idx = allActiveBabyPhotos.findIndex((p) => p.id === alert.log.id);
@@ -491,6 +551,8 @@ export default function App() {
           themeMode={themeMode}
           isDark={isDark}
           activeTheme={activeTheme}
+          workspaceCount={store.savedWorkspaces.length}
+          onOpenWorkspaceSwitcher={() => setWorkspaceSwitcherOpen(true)}
           onCycleTheme={cycleThemeMode}
           onOpenThemePicker={() => setThemePickerOpen(true)}
           onSyncBadgeClick={() => setActiveTab('family')}
@@ -592,6 +654,7 @@ export default function App() {
               onEditItem={handleEditItem}
               onDeleteItem={handleDeleteLog}
               onSavePhotoNote={handleSavePhotoNote}
+              onUpdatePhoto={handleUpdatePhoto}
               onPhotoEditingChange={setIsPhotoCaptionEditing}
               onQuickRepeatMilk={handleQuickRepeatMilk}
               onQuickCheckSupplement={handleQuickCheckSupplement}
@@ -607,11 +670,22 @@ export default function App() {
 
           {activeTab === 'album' && store.allowedNavTabs.includes('album') && (
             <BabyAlbumTab
+              workspaceId={store.activeWorkspaceId}
               profile={store.activeBaby}
               logs={store.activeBabyLogs}
               isViewer={isViewer}
+              currentRole={store.currentRole}
+              currentMemberId={store.currentMemberId}
+              currentCaregiver={store.caregiver}
+              externalJumpTarget={albumJumpTarget}
+              onConsumedExternalJump={() => setAlbumJumpTarget(null)}
               onOpenQuickPhoto={() => handleOpenQuickAdd('photo')}
               onSavePhotoNote={handleSavePhotoNote}
+              onUpdatePhoto={handleUpdatePhoto}
+              onDeletePhoto={handleDeleteLog}
+              onAddComment={store.addPhotoComment}
+              onEditComment={store.editPhotoComment}
+              onDeleteComment={store.deletePhotoComment}
               onEditingChange={setIsPhotoCaptionEditing}
             />
           )}
@@ -801,35 +875,41 @@ export default function App() {
               }}
               onResetDemo={() => {
                 store.resetToDemoData();
-                collabNotify.resetWatermark([]);
+                collabNotify.resetWatermark([], store.activeWorkspaceId);
                 setSelectedDateKey(todayKey);
                 showToast('已重設為體驗範例資料');
               }}
               onArchiveAndClearDemo={async () => {
                 const res = await store.archiveAndClearDemoData();
-                collabNotify.resetWatermark(store.activeBabyLogs);
+                collabNotify.resetWatermark(store.activeBabyLogs, store.activeWorkspaceId);
                 setSelectedDateKey(todayKey);
                 showToast(res.message);
                 return res;
               }}
+              workspaces={store.savedWorkspaces}
+              activeWorkspaceId={store.activeWorkspaceId}
+              onOpenWorkspaceSwitcher={() => setWorkspaceSwitcherOpen(true)}
               appVersion={appUpdate.appVersion}
               remoteVersion={appUpdate.remoteVersion}
               remoteTitle={appUpdate.remoteTitle}
+              currentReleaseHighlights={appUpdate.currentRelease.highlights}
               hasAppUpdate={appUpdate.hasUpdate}
               isCheckingUpdate={appUpdate.isChecking}
               isUpdatingApp={appUpdate.isUpdating}
               onCheckAppUpdate={async () => {
                 const res = await appUpdate.checkForUpdate({ manual: true });
                 if (res.status === 'update-available') {
-                  const nextVer = res.remoteRelease?.version;
+                  const nextVer = res.remoteRelease?.version
+                    ? normalizeVersionTag(res.remoteRelease.version)
+                    : null;
                   const nextTitle = res.remoteRelease?.title;
                   showToast(
                     nextTitle
-                      ? `發現新版本${nextVer ? ` (v${nextVer})` : ''}：${nextTitle}`
-                      : `偵測到新版本${nextVer ? ` (v${nextVer})` : ''}，點選「立即更新」即可無痛升級`
+                      ? `發現新版本${nextVer ? ` (${nextVer})` : ''}：${nextTitle}`
+                      : `偵測到新版本${nextVer ? ` (${nextVer})` : ''}，點選「立即更新」即可無痛升級`
                   );
                 } else if (res.status === 'up-to-date') {
-                  showToast(`目前已是最新版本（v${appUpdate.appVersion}）`);
+                  showToast(`目前已是最新版本（${normalizeVersionTag(appUpdate.appVersion)}）`);
                 } else if (res.status === 'offline') {
                   showToast('目前處於離線狀態，無法檢查新版本');
                 } else {
@@ -985,7 +1065,107 @@ export default function App() {
           onChangeIndex={setCollabLightboxIndex}
           onClose={() => setCollabLightboxIndex(null)}
           onSaveNote={isViewer ? undefined : handleSavePhotoNote}
+          onEditPhoto={isViewer ? undefined : (entry) => setCollabEditingPhoto(entry)}
+          onDeletePhoto={isViewer ? undefined : (entry) => setCollabDeletingPhoto(entry)}
+          onOpenComments={(entry) => setCollabCommentsPhotoId(entry.id)}
           onEditingChange={setIsPhotoCaptionEditing}
+        />
+
+        <PhotoEditModal
+          entry={collabEditingPhoto}
+          onClose={() => setCollabEditingPhoto(null)}
+          onSave={(entry, updates) => {
+            handleUpdatePhoto(entry.log, updates);
+            setCollabEditingPhoto(null);
+            if (updates.timestamp !== entry.timestamp) {
+              setCollabLightboxIndex(null);
+            }
+          }}
+        />
+
+        <PhotoDeleteConfirmModal
+          entry={collabDeletingPhoto}
+          onCancel={() => setCollabDeletingPhoto(null)}
+          onConfirm={(entry) => {
+            handleDeleteLog(entry.id);
+            setCollabDeletingPhoto(null);
+            if (collabCommentsPhotoId === entry.id) {
+              setCollabCommentsPhotoId(null);
+            }
+            if (allActiveBabyPhotos.length <= 1) {
+              setCollabLightboxIndex(null);
+            } else if (
+              collabLightboxIndex !== null &&
+              collabLightboxIndex >= allActiveBabyPhotos.length - 1
+            ) {
+              setCollabLightboxIndex(Math.max(0, allActiveBabyPhotos.length - 2));
+            }
+          }}
+        />
+
+        {/* Photo Comments Sheet for Incoming Collab Lightbox */}
+        <PhotoCommentsSheet
+          open={Boolean(
+            collabCommentsPhotoId &&
+              allActiveBabyPhotos.some((p) => p.id === collabCommentsPhotoId)
+          )}
+          entry={
+            collabCommentsPhotoId
+              ? allActiveBabyPhotos.find((p) => p.id === collabCommentsPhotoId) || null
+              : null
+          }
+          babyName={store.activeBaby.name}
+          currentRole={store.currentRole}
+          currentMemberId={store.currentMemberId}
+          currentCaregiver={store.caregiver}
+          onClose={() => setCollabCommentsPhotoId(null)}
+          onAddComment={store.addPhotoComment}
+          onEditComment={store.editPhotoComment}
+          onDeleteComment={store.deletePhotoComment}
+        />
+
+        {/* Multi-Workspace Switcher Bottom Sheet */}
+        <WorkspaceSwitcherModal
+          open={workspaceSwitcherOpen}
+          workspaces={store.savedWorkspaces}
+          activeWorkspaceId={store.activeWorkspaceId}
+          activeBabyName={store.activeBaby.name}
+          onClose={() => setWorkspaceSwitcherOpen(false)}
+          onSwitchWorkspace={(wsId) => {
+            const target = store.savedWorkspaces.find((w) => w.id === wsId);
+            store.switchWorkspace(wsId);
+            setSelectedDateKey(todayKey);
+            if (target) showToast(`已切換至「${target.label}」空間`);
+          }}
+          onAddWorkspace={async (input) => {
+            const res = await store.addAndSwitchWorkspace(input);
+            if (res.ok) {
+              setSelectedDateKey(todayKey);
+              showToast(res.message);
+            }
+            return res;
+          }}
+          onRemoveWorkspace={(wsId) => {
+            const target = store.savedWorkspaces.find((w) => w.id === wsId);
+            store.removeWorkspace(wsId);
+            showToast(target ? `已移除「${target.label}」空間捷徑` : '已移除空間捷徑');
+          }}
+        />
+
+        {/* LINE Invite Link Confirmation Modal (?inviteUrl=...&inviteKey=...) */}
+        <InviteConfirmModal
+          invite={store.pendingWorkspaceInvite}
+          isJoining={joiningInvite}
+          onCancel={() => {
+            store.dismissPendingWorkspaceInvite();
+          }}
+          onConfirm={async () => {
+            setJoiningInvite(true);
+            const res = await store.acceptPendingWorkspaceInvite();
+            setJoiningInvite(false);
+            setSelectedDateKey(todayKey);
+            showToast(res.message);
+          }}
         />
 
         {/* Bottom Floating Toast (with optional 1-tap LINE Share Button after saving) */}

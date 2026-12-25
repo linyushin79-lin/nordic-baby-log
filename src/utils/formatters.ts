@@ -318,6 +318,15 @@ export function buildAnalyticsSeries(logs: DailyLogItem[], days: 7 | 14): {
         bucket.formulaMl += item.amountMl || 0;
       } else if (item.method === 'breast_bottle') {
         bucket.breastMl += item.amountMl || 0;
+      } else if (item.method === 'bottle_mixed') {
+        const bm = item.breastMilkMl || 0;
+        const fm = item.formulaMl || 0;
+        if (bm > 0 || fm > 0) {
+          bucket.breastMl += bm;
+          bucket.formulaMl += fm;
+        } else {
+          bucket.formulaMl += item.amountMl || 0;
+        }
       } else if (item.method === 'mixed') {
         if (item.supplementMethod === 'breast_bottle') {
           bucket.breastMl += item.amountMl || 0;
@@ -408,6 +417,15 @@ export function generateHandoverSummary(profile: BabyProfile, logs: DailyLogItem
       formulaMl += m.amountMl || 0;
     } else if (m.method === 'breast_bottle') {
       breastBottleMl += m.amountMl || 0;
+    } else if (m.method === 'bottle_mixed') {
+      const bm = m.breastMilkMl || 0;
+      const fm = m.formulaMl || 0;
+      if (bm > 0 || fm > 0) {
+        breastBottleMl += bm;
+        formulaMl += fm;
+      } else {
+        formulaMl += m.amountMl || 0;
+      }
     } else if (m.method === 'mixed') {
       directCount += 1;
       if (m.supplementMethod === 'breast_bottle') {
@@ -468,11 +486,15 @@ export function generateHandoverSummary(profile: BabyProfile, logs: DailyLogItem
       ? `  ・上一餐時間：${formatTimeHM(lastMilk.timestamp)}（${
           lastMilk.method === 'breast_direct'
             ? `親餵 ${(lastMilk.leftMinutes || 0) + (lastMilk.rightMinutes || 0)} 分鐘`
-            : lastMilk.method === 'mixed'
-              ? `混餵：親餵 ${(lastMilk.leftMinutes || 0) + (lastMilk.rightMinutes || 0)} 分 + ${
-                  lastMilk.supplementMethod === 'breast_bottle' ? '母乳' : '配方奶'
-                } ${lastMilk.amountMl || 0} ml`
-              : `${lastMilk.amountMl || 0} ml`
+            : lastMilk.method === 'bottle_mixed'
+              ? `瓶餵混餵：母乳 ${lastMilk.breastMilkMl || 0}ml + 配方奶 ${lastMilk.formulaMl || 0}ml（共 ${
+                  lastMilk.amountMl ?? (lastMilk.breastMilkMl || 0) + (lastMilk.formulaMl || 0)
+                }ml）`
+              : lastMilk.method === 'mixed'
+                ? `混餵：親餵 ${(lastMilk.leftMinutes || 0) + (lastMilk.rightMinutes || 0)} 分 + ${
+                    lastMilk.supplementMethod === 'breast_bottle' ? '母乳' : '配方奶'
+                  } ${lastMilk.amountMl || 0} ml`
+                : `${lastMilk.amountMl || 0} ml`
         }）`
       : `  ・上一餐時間：尚無紀錄`,
     `尿布次數：小便 ${peeCount} 次 ／ 大便 ${poopCount} 次`,

@@ -1,6 +1,6 @@
 export const GAS_BACKEND_CODE = `/**
- * 寶寶成長日誌（Nordic Baby Log）Google Apps Script 雲端同步後端
- * 含：一鍵建表 setupAll、Members 金鑰與分頁權限驗證（allowedTabs）、私人 Google Drive 照片自動備份
+ * 寶寶成長日誌（Nordic Baby Log）Google Apps Script 雲端同步後端（v2.6.0）
+ * 含：一鍵建表 setupAll、瓶餵混餵（bottle_mixed）紀錄摘要、Members 金鑰與分頁權限驗證（allowedTabs）、照片留言互動、私人 Google Drive 照片自動備份
  */
 
 const SHEET_STATE = 'NordicBabyState';
@@ -297,8 +297,13 @@ function doPost(e) {
       return jsonResponse_({ ok: false, error: auth.error });
     }
 
+    // 允許所有驗證通過的成員（包含 viewer 僅檢視親友）進行照片留言互動
+    if (body.action === 'add_comment' || body.action === 'edit_comment' || body.action === 'delete_comment') {
+      return handlePhotoComment_(stateSheet, body, auth.member);
+    }
+
     if (auth.member && auth.member.role === 'viewer') {
-      return jsonResponse_({ ok: false, error: '目前為「僅檢視」權限，無法新增或修改資料' });
+      return jsonResponse_({ ok: false, error: '目前為「僅檢視」權限，無法新增或修改日誌資料' });
     }
 
     const snapshot = body.snapshot;
@@ -365,6 +370,11 @@ function doPost(e) {
           if (item.type === 'milk') {
             if (item.method === 'breast_direct') {
               summary = '親餵 左' + (item.leftMinutes || 0) + '分/右' + (item.rightMinutes || 0) + '分';
+            } else if (item.method === 'bottle_mixed') {
+              var bm = Number(item.breastMilkMl || 0);
+              var fm = Number(item.formulaMl || 0);
+              var totalMix = Number(item.amountMl != null ? item.amountMl : bm + fm);
+              summary = '瓶餵混餵：母乳 ' + bm + 'ml + 配方奶 ' + fm + 'ml（共 ' + totalMix + 'ml）';
             } else if (item.method === 'mixed') {
               var directMins = (item.leftMinutes || 0) + (item.rightMinutes || 0);
               var suppLabel = item.supplementMethod === 'breast_bottle' ? '母乳' : '配方奶';
@@ -420,4 +430,56 @@ function doPost(e) {
     return jsonResponse_({ ok: false, error: String(err) });
   }
 }
-`;
+
+function handlePhotoComment_(stateSheet, body, member) {
+  const snapshot = readStateSnapshot_(stateSheet) || {};
+  if (!Array.isArray(snapshot.logs)) {
+    return jsonResponse_({ ok: false, error: '找不到照片紀錄' });
+  }
+
+  const logId = String(body.logId || '').trim();
+  const targetLog = snapshot.logs.find(function (item) { return item.id === logId; });
+  if (!targetLog) {
+    return jsonResponse_({ ok: false, error: '該張照片紀錄不存在' });
+  }
+
+  if (!Array.isArray(targetLog.comments)) {
+    targetLog.comments = [];
+  }
+
+  const actorName = member ? member.name : (body.author || '家人');
+  const actorRole = member ? member.role : 'admin';
+  const nowIso = new Date().toISOString();
+
+  if (body.action === 'add_comment') {
+    const text = String(body.text || '').trim();
+    if (!text) return jsonResponse_({ ok: false, error: '留言內容不可為空' });
+    targetLog.comments.push({
+      id: 'cmt-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+      author: actorName,
+      authorId: member ? member.id : 'admin',
+      text: text,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+  } else if (body.action === 'edit_comment') {
+    const cmt = targetLog.comments.find(function (c) { return c.id === body.commentId; });
+    if (!cmt) return jsonResponse_({ ok: false, error: '找不到該則留言' });
+    if (actorRole !== 'admin' && cmt.authorId !== (member ? member.id : '')) {
+      return jsonResponse_({ ok: false, error: '只能修改自己的留言' });
+    }
+    cmt.text = String(body.text || '').trim();
+    cmt.updatedAt = nowIso;
+  } else if (body.action === 'delete_comment') {
+    const idx = targetLog.comments.findIndex(function (c) { return c.id === body.commentId; });
+    if (idx < 0) return jsonResponse_({ ok: false, error: '找不到該則留言' });
+    const cmt = targetLog.comments[idx];
+    if (actorRole !== 'admin' && cmt.authorId !== (member ? member.id : '')) {
+      return jsonResponse_({ ok: false, error: '只能刪除自己的留言' });
+    }
+    targetLog.comments.splice(idx, 1);
+  }
+
+  writeStateSnapshot_(stateSheet, JSON.stringify(snapshot));
+  return jsonResponse_({ ok: true, logId: logId, comments: targetLog.comments });
+}`;

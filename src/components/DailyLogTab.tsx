@@ -18,6 +18,7 @@ import {
   Droplets,
   Milk,
   Moon,
+  PencilLine,
   Pill,
   Plus,
   Square,
@@ -49,7 +50,7 @@ import {
   toLocalDateKey,
 } from '../utils/formatters';
 import { handleDriveImageError, resolveLogPhotoUrl } from '../utils/imageCompress';
-import { extractPhotoEntries } from '../utils/photoEntries';
+import { extractPhotoEntries, PhotoEntry } from '../utils/photoEntries';
 import {
   CandyCaneSvg,
   ChristmasStockingSvg,
@@ -63,6 +64,7 @@ import {
   ReminderCenterTab,
   ReminderSettingsPatch,
 } from './NextFeedReminderModal';
+import { PhotoDeleteConfirmModal, PhotoEditModal } from './PhotoEditModal';
 import { PhotoLightboxModal } from './PhotoLightboxModal';
 
 interface DailyLogTabProps {
@@ -87,6 +89,7 @@ interface DailyLogTabProps {
   onEditItem: (item: DailyLogItem) => void;
   onDeleteItem: (id: string) => void;
   onSavePhotoNote?: (log: DailyLogItem, nextNote: string) => void;
+  onUpdatePhoto?: (log: DailyLogItem, updates: { timestamp: string; caption: string }) => void;
   onPhotoEditingChange?: (isEditing: boolean) => void;
   onQuickRepeatMilk: (item: MilkLogItem) => void;
   onQuickCheckSupplement: (supplementName: string) => void;
@@ -316,6 +319,21 @@ const TimelineRow: React.FC<{
           {item.caregiver}
         </span>
 
+        {!readOnly && item.type === 'photo' && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onEdit();
+            }}
+            aria-label="編輯照片日期與備註"
+            title="編輯照片"
+            className="w-8 h-8 rounded-xl flex items-center justify-center text-[#96A59C] dark:text-[#78857E] hover:text-theme-accent-strong hover:bg-theme-hover transition-colors shrink-0"
+          >
+            <PencilLine className="w-4 h-4" />
+          </button>
+        )}
+
         {!readOnly && (
           <button
             type="button"
@@ -357,6 +375,7 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
   onEditItem,
   onDeleteItem,
   onSavePhotoNote,
+  onUpdatePhoto,
   onPhotoEditingChange,
   onQuickRepeatMilk,
   onQuickCheckSupplement,
@@ -374,6 +393,8 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
     setReminderModalOpen(true);
   };
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  const [editingLightboxPhoto, setEditingLightboxPhoto] = useState<PhotoEntry | null>(null);
+  const [deletingLightboxPhoto, setDeletingLightboxPhoto] = useState<PhotoEntry | null>(null);
   const allBabyPhotos = useMemo(() => extractPhotoEntries(logs), [logs]);
   const featuredPhotos = useMemo(() => allBabyPhotos.slice(0, 5), [allBabyPhotos]);
   const [pendingDeleteItem, setPendingDeleteItem] = useState<{
@@ -551,7 +572,9 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
     selectedDayLogs.forEach((item) => {
       if (item.type === 'milk') {
         milkCount += 1;
-        if (item.method === 'mixed') {
+        if (item.method === 'bottle_mixed') {
+          milkMl += item.amountMl ?? (item.breastMilkMl || 0) + (item.formulaMl || 0);
+        } else if (item.method === 'mixed') {
           milkMl += (item.amountMl || 0) + (item.estimatedDirectMl || 0);
         } else if (item.method !== 'breast_direct') {
           milkMl += item.amountMl || 0;
@@ -800,6 +823,8 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
       caregiver,
       method: cloned.method,
       amountMl: cloned.amountMl,
+      breastMilkMl: cloned.breastMilkMl,
+      formulaMl: cloned.formulaMl,
       supplementMethod: cloned.supplementMethod,
       estimatedDirectMl: cloned.estimatedDirectMl,
       leftMinutes: cloned.leftMinutes,
@@ -818,6 +843,16 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
   const describeLastMilk = (m: MilkLogItem) => {
     if (m.method === 'breast_direct') {
       const parts = [`親餵 左 ${m.leftMinutes || 0} 分 / 右 ${m.rightMinutes || 0} 分`];
+      if (m.note) parts.push(m.note);
+      return parts.join(' · ');
+    }
+    if (m.method === 'bottle_mixed') {
+      const bm = m.breastMilkMl || 0;
+      const fm = m.formulaMl || 0;
+      const total = m.amountMl ?? bm + fm;
+      const parts = [`瓶餵混餵：母乳 ${bm}ml + 配方奶 ${fm}ml（共 ${total}ml）`];
+      if (m.brand) parts.push(m.brand);
+      if (m.nippleSize) parts.push(`${m.nippleSize} 奶嘴`);
       if (m.note) parts.push(m.note);
       return parts.join(' · ');
     }
@@ -925,6 +960,12 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
       case 'milk': {
         if (item.method === 'breast_direct') {
           return `親餵（左 ${item.leftMinutes || 0} 分／右 ${item.rightMinutes || 0} 分）`;
+        }
+        if (item.method === 'bottle_mixed') {
+          const bm = item.breastMilkMl || 0;
+          const fm = item.formulaMl || 0;
+          const total = item.amountMl ?? bm + fm;
+          return `瓶餵混餵：母乳 ${bm}ml + 配方奶 ${fm}ml（共 ${total}ml）`;
         }
         if (item.method === 'mixed') {
           const totalMins = (item.leftMinutes || 0) + (item.rightMinutes || 0);
@@ -1877,7 +1918,60 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
         onChangeIndex={setLightboxIndex}
         onClose={() => setLightboxIndex(null)}
         onSaveNote={isViewer ? undefined : onSavePhotoNote}
+        onEditPhoto={
+          isViewer
+            ? undefined
+            : (entry) => {
+                setEditingLightboxPhoto(entry);
+                onPhotoEditingChange?.(true);
+              }
+        }
+        onDeletePhoto={
+          isViewer
+            ? undefined
+            : (entry) => {
+                setDeletingLightboxPhoto(entry);
+                onPhotoEditingChange?.(true);
+              }
+        }
         onEditingChange={onPhotoEditingChange}
+      />
+
+      {/* Photo Date/Time & Caption Editor opened from DailyLogTab Lightbox */}
+      <PhotoEditModal
+        entry={editingLightboxPhoto}
+        onClose={() => {
+          setEditingLightboxPhoto(null);
+          onPhotoEditingChange?.(false);
+        }}
+        onSave={(entry, updates) => {
+          onUpdatePhoto?.(entry.log, updates);
+          setEditingLightboxPhoto(null);
+          onPhotoEditingChange?.(false);
+          if (updates.timestamp !== entry.timestamp) {
+            setLightboxIndex(null);
+          }
+        }}
+      />
+
+      {/* Photo Delete Confirmation opened from DailyLogTab Lightbox */}
+      <PhotoDeleteConfirmModal
+        entry={deletingLightboxPhoto}
+        onCancel={() => {
+          setDeletingLightboxPhoto(null);
+          onPhotoEditingChange?.(false);
+        }}
+        onConfirm={(entry) => {
+          const wasLast = allBabyPhotos.length <= 1;
+          onDeleteItem(entry.id);
+          setDeletingLightboxPhoto(null);
+          onPhotoEditingChange?.(false);
+          if (wasLast) {
+            setLightboxIndex(null);
+          } else if (lightboxIndex !== null && lightboxIndex >= allBabyPhotos.length - 1) {
+            setLightboxIndex(Math.max(0, allBabyPhotos.length - 2));
+          }
+        }}
       />
     </div>
   );

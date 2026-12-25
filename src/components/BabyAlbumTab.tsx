@@ -9,9 +9,10 @@ import {
   Save,
   Search,
   Sparkles,
+  Trash2,
   X,
 } from 'lucide-react';
-import { BabyProfile, DailyLogItem } from '../types/baby';
+import { BabyProfile, DailyLogItem, MemberRole } from '../types/baby';
 import { calculateDaysOldAtDate, toLocalDateKey } from '../utils/formatters';
 import { handleDriveImageError } from '../utils/imageCompress';
 import {
@@ -20,18 +21,43 @@ import {
   PHOTO_NOTE_QUICK_TAGS,
   PhotoEntry,
 } from '../utils/photoEntries';
+import { PhotoCommentsSheet } from './PhotoCommentsSheet';
+import { PhotoDeleteConfirmModal, PhotoEditModal } from './PhotoEditModal';
 import { PhotoLightboxModal } from './PhotoLightboxModal';
 import { PhotoThemeIcon } from './PhotoThemeIcon';
 
 type AlbumFilterKey = 'all' | 'photo_only' | 'daily_log' | 'mom' | 'dad';
 type AlbumViewMode = 'story' | 'grid';
 
+export interface AlbumExternalJumpTarget {
+  logId: string;
+  openComments: boolean;
+}
+
 interface BabyAlbumTabProps {
+  workspaceId?: string;
   profile: BabyProfile;
   logs: DailyLogItem[];
   isViewer?: boolean;
+  currentRole: MemberRole;
+  currentMemberId: string;
+  currentCaregiver: string;
+  externalJumpTarget?: AlbumExternalJumpTarget | null;
+  onConsumedExternalJump?: () => void;
   onOpenQuickPhoto: () => void;
   onSavePhotoNote: (log: DailyLogItem, nextNote: string) => void;
+  onUpdatePhoto: (log: DailyLogItem, updates: { timestamp: string; caption: string }) => void;
+  onDeletePhoto: (id: string) => void;
+  onAddComment: (logId: string, text: string) => Promise<{ ok: boolean; error?: string }>;
+  onEditComment: (
+    logId: string,
+    commentId: string,
+    text: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  onDeleteComment: (
+    logId: string,
+    commentId: string
+  ) => Promise<{ ok: boolean; error?: string }>;
   onEditingChange?: (isEditing: boolean) => void;
 }
 
@@ -56,11 +82,22 @@ const caregiverBadgeClass = (name: string): string => {
 const ALBUM_PAGE_SIZE = 10;
 
 export const BabyAlbumTab: React.FC<BabyAlbumTabProps> = ({
+  workspaceId = 'ws-default',
   profile,
   logs,
   isViewer = false,
+  currentRole,
+  currentMemberId,
+  currentCaregiver,
+  externalJumpTarget = null,
+  onConsumedExternalJump,
   onOpenQuickPhoto,
   onSavePhotoNote,
+  onUpdatePhoto,
+  onDeletePhoto,
+  onAddComment,
+  onEditComment,
+  onDeleteComment,
   onEditingChange,
 }) => {
   const [viewMode, setViewMode] = useState<AlbumViewMode>('story');
@@ -70,6 +107,9 @@ export const BabyAlbumTab: React.FC<BabyAlbumTabProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [visibleCount, setVisibleCount] = useState<number>(ALBUM_PAGE_SIZE);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  const [commentsPhotoId, setCommentsPhotoId] = useState<string | null>(null);
+  const [editingPhotoEntry, setEditingPhotoEntry] = useState<PhotoEntry | null>(null);
+  const [pendingDeleteEntry, setPendingDeleteEntry] = useState<PhotoEntry | null>(null);
 
   // Inline Polaroid card caption editing state (isolated from background poll updates)
   const [inlineEditingId, setInlineEditingId] = useState<string | null>(null);
@@ -78,22 +118,37 @@ export const BabyAlbumTab: React.FC<BabyAlbumTabProps> = ({
   const inlineTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
 
-  // Pause 20s background polling whenever either inline card editor or Lightbox editor is open
+  // Pause background polling whenever any editor, delete modal, or Comments drawer is open
   useEffect(() => {
-    const anyEditing = inlineEditingId !== null || lightboxEditing;
+    const anyEditing =
+      inlineEditingId !== null ||
+      lightboxEditing ||
+      commentsPhotoId !== null ||
+      editingPhotoEntry !== null ||
+      pendingDeleteEntry !== null;
     onEditingChange?.(anyEditing);
     return () => {
       if (anyEditing) onEditingChange?.(false);
     };
-  }, [inlineEditingId, lightboxEditing, onEditingChange]);
+  }, [
+    inlineEditingId,
+    lightboxEditing,
+    commentsPhotoId,
+    editingPhotoEntry,
+    pendingDeleteEntry,
+    onEditingChange,
+  ]);
 
-  // Reset month range & pagination cleanly when switching active baby
+  // Reset month range & pagination cleanly when switching active baby or workspace
   useEffect(() => {
     setStartMonth('');
     setEndMonth('');
     setVisibleCount(ALBUM_PAGE_SIZE);
     setLightboxIndex(null);
-  }, [profile.id]);
+    setCommentsPhotoId(null);
+    setEditingPhotoEntry(null);
+    setPendingDeleteEntry(null);
+  }, [profile.id, workspaceId]);
 
   // Reset progressive render count whenever month range, category filter, or search changes
   useEffect(() => {
@@ -179,6 +234,69 @@ export const BabyAlbumTab: React.FC<BabyAlbumTabProps> = ({
       return haystack.includes(q);
     });
   }, [allPhotos, startMonth, endMonth, activeFilter, searchQuery]);
+
+  // Handle deep-jump from incoming comment Toast banner -> open Lightbox & auto-expand comments sheet
+  useEffect(() => {
+    if (!externalJumpTarget) return;
+    const existsInAll = allPhotos.some((p) => p.id === externalJumpTarget.logId);
+    if (!existsInAll) {
+      onConsumedExternalJump?.();
+      return;
+    }
+    const idx = filteredPhotos.findIndex((p) => p.id === externalJumpTarget.logId);
+    if (idx < 0) {
+      // Clear restrictive filters so the target photo appears cleanly in filteredPhotos on next pass
+      setStartMonth('');
+      setEndMonth('');
+      setActiveFilter('all');
+      setSearchQuery('');
+      return;
+    }
+    setLightboxIndex(idx);
+    if (externalJumpTarget.openComments) {
+      setCommentsPhotoId(externalJumpTarget.logId);
+    }
+    onConsumedExternalJump?.();
+  }, [externalJumpTarget, allPhotos, filteredPhotos, onConsumedExternalJump]);
+
+  const activeCommentsEntry = useMemo(
+    () => (commentsPhotoId ? allPhotos.find((p) => p.id === commentsPhotoId) || null : null),
+    [allPhotos, commentsPhotoId]
+  );
+
+  // Keep lightboxIndex safely in bounds if photos are deleted or move out of active filter range
+  useEffect(() => {
+    if (lightboxIndex === null) return;
+    if (filteredPhotos.length === 0) {
+      setLightboxIndex(null);
+    } else if (lightboxIndex >= filteredPhotos.length) {
+      setLightboxIndex(filteredPhotos.length - 1);
+    }
+  }, [filteredPhotos.length, lightboxIndex]);
+
+  const handleSavePhotoEdit = (
+    entry: PhotoEntry,
+    updates: { timestamp: string; caption: string }
+  ) => {
+    onUpdatePhoto(entry.log, updates);
+    setEditingPhotoEntry(null);
+    // Close lightbox if timestamp changed so user immediately sees the re-sorted timeline position
+    if (updates.timestamp !== entry.timestamp && lightboxIndex !== null) {
+      setLightboxIndex(null);
+    }
+  };
+
+  const handleConfirmDeletePhoto = (entry: PhotoEntry) => {
+    const wasLast = filteredPhotos.length <= 1;
+    onDeletePhoto(entry.id);
+    setPendingDeleteEntry(null);
+    if (commentsPhotoId === entry.id) {
+      setCommentsPhotoId(null);
+    }
+    if (wasLast) {
+      setLightboxIndex(null);
+    }
+  };
 
   // Progressive rendering slice (initial 10 photos, +10 per batch)
   const visiblePhotos = useMemo(
@@ -632,7 +750,7 @@ export const BabyAlbumTab: React.FC<BabyAlbumTabProps> = ({
 
                         {/* Polaroid Chin: Pastel Theme Tag + Prominent Caption/Note + Inline Editor + Footer */}
                         <div className="px-1 space-y-2">
-                          {/* Row 1: Macaron Pastel Theme Tag + Optional Inline Edit Button */}
+                          {/* Row 1: Macaron Pastel Theme Tag + Edit / Delete Actions (hidden for viewer) */}
                           <div className="flex items-center justify-between gap-2">
                             <span
                               className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border text-[11px] font-semibold ${entry.theme.badgeClass}`}
@@ -644,15 +762,40 @@ export const BabyAlbumTab: React.FC<BabyAlbumTabProps> = ({
                               <span>{entry.theme.label}</span>
                             </span>
 
-                            {!isViewer && entry.customNote && !isEditingThis && (
-                              <button
-                                type="button"
-                                onClick={() => openInlineEditor(entry)}
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-theme-muted hover:text-theme-accent-strong hover:bg-theme-hover transition-colors"
-                              >
-                                <PencilLine className="w-3 h-3" />
-                                <span>編輯備註</span>
-                              </button>
+                            {!isViewer && !isEditingThis && (
+                              entry.isQuickPhoto ? (
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingPhotoEntry(entry)}
+                                    aria-label="編輯照片日期與備註"
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold text-theme-muted hover:text-theme-accent-strong hover:bg-theme-hover transition-colors active:scale-95"
+                                  >
+                                    <PencilLine className="w-3 h-3" />
+                                    <span>編輯</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setPendingDeleteEntry(entry)}
+                                    aria-label="刪除這張照片"
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold text-theme-muted hover:text-[#C86452] hover:bg-[#D68C7C]/12 transition-colors active:scale-95"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                    <span>刪除</span>
+                                  </button>
+                                </div>
+                              ) : (
+                                entry.customNote && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openInlineEditor(entry)}
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-theme-muted hover:text-theme-accent-strong hover:bg-theme-hover transition-colors"
+                                  >
+                                    <PencilLine className="w-3 h-3" />
+                                    <span>編輯備註</span>
+                                  </button>
+                                )
+                              )
                             )}
                           </div>
 
@@ -718,26 +861,52 @@ export const BabyAlbumTab: React.FC<BabyAlbumTabProps> = ({
                               {!isViewer && (
                                 <button
                                   type="button"
-                                  onClick={() => openInlineEditor(entry)}
+                                  onClick={() =>
+                                    entry.isQuickPhoto
+                                      ? setEditingPhotoEntry(entry)
+                                      : openInlineEditor(entry)
+                                  }
                                   className="w-full min-h-[38px] px-3 py-2 rounded-xl border border-dashed border-theme-accent/45 bg-theme-accent/[0.05] hover:bg-theme-accent/[0.10] text-left text-xs font-medium text-theme-accent-strong flex items-center gap-1.5 transition-colors active:scale-[0.99]"
                                 >
                                   <PencilLine className="w-3.5 h-3.5 shrink-0" />
-                                  <span>點此補上這張照片的紀念文字...</span>
+                                  <span>
+                                    {entry.isQuickPhoto
+                                      ? '點此編輯日期或補寫紀念文字...'
+                                      : '點此補上這張照片的紀念文字...'}
+                                  </span>
                                 </button>
                               )}
                             </div>
                           )}
 
-                          {/* Row 3: Bottom-Right Shooting Timestamp & Caregiver Badge */}
-                          <div className="flex items-center justify-end gap-2 pt-1 border-t border-theme-border/60">
-                            <span className="text-[11px] font-num text-theme-muted">
-                              {entry.shortDate} {entry.timeHM}
-                            </span>
-                            <span
-                              className={`px-2 py-0.5 rounded-full text-[10.5px] font-semibold ${caregiverBadgeClass(entry.caregiver)}`}
+                          {/* Row 3: Left Comments Trigger + Right Shooting Timestamp & Caregiver Badge */}
+                          <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-theme-border/60">
+                            <button
+                              type="button"
+                              onClick={() => setCommentsPhotoId(entry.id)}
+                              aria-label={`查看或新增照片留言（目前 ${entry.comments.length} 則）`}
+                              className={`min-h-[32px] px-2.5 rounded-full text-[11.5px] font-semibold inline-flex items-center gap-1 transition-colors active:scale-95 ${
+                                entry.comments.length > 0
+                                  ? 'bg-theme-accent/14 text-theme-accent-strong'
+                                  : 'bg-theme-bg border border-theme-border text-theme-muted hover:text-theme-text'
+                              }`}
                             >
-                              {entry.caregiver}
-                            </span>
+                              <span>💬</span>
+                              <span className="font-num">
+                                {entry.comments.length > 0 ? entry.comments.length : '留言'}
+                              </span>
+                            </button>
+
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span className="text-[11px] font-num text-theme-muted">
+                                {entry.shortDate} {entry.timeHM}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10.5px] font-semibold ${caregiverBadgeClass(entry.caregiver)}`}
+                              >
+                                {entry.caregiver}
+                              </span>
+                            </div>
                           </div>
                         </div>
                       </div>
@@ -768,30 +937,73 @@ export const BabyAlbumTab: React.FC<BabyAlbumTabProps> = ({
 
               <div className="grid grid-cols-3 gap-1.5">
                 {group.items.map(({ entry, flatIndex }) => (
-                  <button
+                  <div
                     key={entry.id}
-                    type="button"
-                    onClick={() => setLightboxIndex(flatIndex)}
-                    aria-label={`檢視 ${entry.shortDate} ${entry.caregiver} 拍攝的照片`}
-                    className="relative aspect-square rounded-xl overflow-hidden bg-theme-card border border-theme-border group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-theme-accent active:scale-[0.98] transition-transform"
+                    className="relative aspect-square rounded-xl overflow-hidden bg-theme-card border border-theme-border group"
                   >
-                    <img
-                      src={entry.src}
-                      alt={entry.captionOrTitle}
-                      loading="lazy"
-                      decoding="async"
-                      referrerPolicy="no-referrer"
-                      onError={handleDriveImageError}
-                      className="w-full h-full object-cover"
-                    />
+                    <button
+                      type="button"
+                      onClick={() => setLightboxIndex(flatIndex)}
+                      aria-label={`檢視 ${entry.shortDate} ${entry.caregiver} 拍攝的照片`}
+                      className="block w-full h-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-theme-accent active:scale-[0.98] transition-transform"
+                    >
+                      <img
+                        src={entry.src}
+                        alt={entry.captionOrTitle}
+                        loading="lazy"
+                        decoding="async"
+                        referrerPolicy="no-referrer"
+                        onError={handleDriveImageError}
+                        className="w-full h-full object-cover"
+                      />
+                    </button>
                     <div className="absolute inset-x-0 bottom-0 h-11 bg-gradient-to-t from-black/65 via-black/25 to-transparent pointer-events-none" />
-                    <span className="absolute bottom-1.5 left-1.5 text-[10px] font-num font-semibold text-white drop-shadow-xs">
-                      {entry.shortDate}
-                    </span>
-                    <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded-md bg-black/45 backdrop-blur-[2px] text-[9.5px] font-semibold text-white/95 max-w-[54%] truncate">
+                    <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-md bg-black/45 backdrop-blur-[2px] text-[9px] font-semibold text-white/95 max-w-[46%] truncate pointer-events-none">
                       {entry.caregiver}
                     </span>
-                  </button>
+                    {!isViewer && entry.isQuickPhoto && (
+                      <div className="absolute top-1 right-1 flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setEditingPhotoEntry(entry);
+                          }}
+                          aria-label={`編輯 ${entry.shortDate} 照片日期與備註`}
+                          className="w-6 h-6 rounded-full bg-black/55 hover:bg-black/75 backdrop-blur-[2px] text-white flex items-center justify-center active:scale-90 transition-transform"
+                        >
+                          <PencilLine className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setPendingDeleteEntry(entry);
+                          }}
+                          aria-label={`刪除 ${entry.shortDate} 照片`}
+                          className="w-6 h-6 rounded-full bg-black/55 hover:bg-[#C86452]/90 backdrop-blur-[2px] text-white flex items-center justify-center active:scale-90 transition-transform"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
+                    )}
+                    <span className="absolute bottom-1.5 left-1.5 text-[10px] font-num font-semibold text-white drop-shadow-xs pointer-events-none">
+                      {entry.shortDate}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setCommentsPhotoId(entry.id)}
+                      aria-label={`開啟留言面板（目前 ${entry.comments.length} 則留言）`}
+                      className={`absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded-md backdrop-blur-[2px] text-[9.5px] font-semibold text-white inline-flex items-center gap-0.5 active:scale-95 transition-transform ${
+                        entry.comments.length > 0 ? 'bg-theme-accent/90' : 'bg-black/45'
+                      }`}
+                    >
+                      <span>💬</span>
+                      {entry.comments.length > 0 && (
+                        <span className="font-num">{entry.comments.length}</span>
+                      )}
+                    </button>
+                  </div>
                 ))}
               </div>
             </section>
@@ -817,7 +1029,7 @@ export const BabyAlbumTab: React.FC<BabyAlbumTabProps> = ({
         </div>
       )}
 
-      {/* Full-Screen Swipeable Photo Lightbox with Built-in Caption Editor */}
+      {/* Full-Screen Swipeable Photo Lightbox with Built-in Edit, Delete & Comments Trigger */}
       <PhotoLightboxModal
         photos={filteredPhotos}
         currentIndex={lightboxIndex}
@@ -826,7 +1038,38 @@ export const BabyAlbumTab: React.FC<BabyAlbumTabProps> = ({
         onChangeIndex={setLightboxIndex}
         onClose={() => setLightboxIndex(null)}
         onSaveNote={isViewer ? undefined : onSavePhotoNote}
+        onEditPhoto={isViewer ? undefined : (entry) => setEditingPhotoEntry(entry)}
+        onDeletePhoto={isViewer ? undefined : (entry) => setPendingDeleteEntry(entry)}
+        onOpenComments={(entry) => setCommentsPhotoId(entry.id)}
         onEditingChange={setLightboxEditing}
+      />
+
+      {/* Photo Date/Time & Caption Editor Bottom Sheet */}
+      <PhotoEditModal
+        entry={editingPhotoEntry}
+        onClose={() => setEditingPhotoEntry(null)}
+        onSave={handleSavePhotoEdit}
+      />
+
+      {/* Photo Two-Step Delete Confirmation Modal */}
+      <PhotoDeleteConfirmModal
+        entry={pendingDeleteEntry}
+        onCancel={() => setPendingDeleteEntry(null)}
+        onConfirm={handleConfirmDeletePhoto}
+      />
+
+      {/* Swipe-to-Dismiss Photo Comments Bottom Sheet (Accessible to All Roles) */}
+      <PhotoCommentsSheet
+        open={Boolean(activeCommentsEntry)}
+        entry={activeCommentsEntry}
+        babyName={profile.name}
+        currentRole={currentRole}
+        currentMemberId={currentMemberId}
+        currentCaregiver={currentCaregiver}
+        onClose={() => setCommentsPhotoId(null)}
+        onAddComment={onAddComment}
+        onEditComment={onEditComment}
+        onDeleteComment={onDeleteComment}
       />
     </div>
   );

@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { registerSW } from 'virtual:pwa-register';
-import { AppReleaseInfo, CURRENT_APP_RELEASE } from '../data/appVersion';
+import {
+  APP_VERSION,
+  AppReleaseInfo,
+  CURRENT_APP_RELEASE,
+  normalizeVersionTag,
+} from '../data/appVersion';
 
 interface VersionManifest {
   version?: string;
@@ -17,15 +22,19 @@ export type UpdateCheckResult =
   | { status: 'offline' }
   | { status: 'error' };
 
-const LAST_SEEN_VERSION_KEY = 'lastSeenAppVersion';
+const SEEN_APP_VERSION_KEY = 'seenAppVersion';
+const LAST_WHATS_NEW_VERSION_KEY = 'lastSeenAppVersion';
+const SESSION_DISMISSED_VERSION_KEY = 'dismissedAppUpdateVersion';
 const POLL_INTERVAL_MS = 10 * 60 * 1000; // Check every 10 minutes in background
 const AUTO_CHECK_MIN_GAP_MS = 15 * 1000; // Throttle rapid foreground switches
 
+const LOADED_VERSION = normalizeVersionTag(CURRENT_APP_RELEASE.version || APP_VERSION);
+
 function parseVersionManifest(raw: VersionManifest): AppReleaseInfo | null {
-  const version = typeof raw.version === 'string' ? raw.version.trim() : '';
+  const rawVersion = typeof raw.version === 'string' ? raw.version.trim() : '';
   const buildId = typeof raw.buildId === 'string' ? raw.buildId.trim() : '';
   const buildTime = typeof raw.buildTime === 'string' ? raw.buildTime.trim() : '';
-  if (!version && !buildId && !buildTime) return null;
+  if (!rawVersion && !buildId && !buildTime) return null;
 
   const highlights = Array.isArray(raw.highlights)
     ? raw.highlights.filter(
@@ -34,7 +43,7 @@ function parseVersionManifest(raw: VersionManifest): AppReleaseInfo | null {
     : [];
 
   return {
-    version: version || CURRENT_APP_RELEASE.version,
+    version: normalizeVersionTag(rawVersion || LOADED_VERSION),
     releaseDate:
       typeof raw.releaseDate === 'string' && raw.releaseDate.trim()
         ? raw.releaseDate.trim()
@@ -49,20 +58,81 @@ function parseVersionManifest(raw: VersionManifest): AppReleaseInfo | null {
   };
 }
 
-function readLastSeenVersion(): string | null {
+function readSeenAppVersion(): string | null {
   try {
-    return window.localStorage.getItem(LAST_SEEN_VERSION_KEY);
+    const val = window.localStorage.getItem(SEEN_APP_VERSION_KEY);
+    return val ? normalizeVersionTag(val) : null;
   } catch {
     return null;
   }
 }
 
-function writeLastSeenVersion(version: string): void {
+function writeSeenAppVersion(version: string): void {
   try {
-    window.localStorage.setItem(LAST_SEEN_VERSION_KEY, version);
+    window.localStorage.setItem(SEEN_APP_VERSION_KEY, normalizeVersionTag(version));
   } catch {
     // Ignore storage quota / private mode errors
   }
+}
+
+function readLastWhatsNewVersion(): string | null {
+  try {
+    const val = window.localStorage.getItem(LAST_WHATS_NEW_VERSION_KEY);
+    return val ? normalizeVersionTag(val) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeLastWhatsNewVersion(version: string): void {
+  try {
+    window.localStorage.setItem(LAST_WHATS_NEW_VERSION_KEY, normalizeVersionTag(version));
+  } catch {
+    // Ignore storage quota / private mode errors
+  }
+}
+
+function readSessionDismissedVersion(): string | null {
+  try {
+    const val = window.sessionStorage.getItem(SESSION_DISMISSED_VERSION_KEY);
+    return val ? normalizeVersionTag(val) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeSessionDismissedVersion(version: string): void {
+  try {
+    window.sessionStorage.setItem(SESSION_DISMISSED_VERSION_KEY, normalizeVersionTag(version));
+  } catch {
+    // Ignore sessionStorage errors
+  }
+}
+
+function clearSessionDismissedVersion(): void {
+  try {
+    window.sessionStorage.removeItem(SESSION_DISMISSED_VERSION_KEY);
+  } catch {
+    // Ignore sessionStorage errors
+  }
+}
+
+function isRemoteVersionNewerAndUnseen(targetVersion: string): boolean {
+  const normalizedTarget = normalizeVersionTag(targetVersion);
+  // 1. Loaded bundle already matches remote version -> no update prompt needed
+  if (normalizedTarget === LOADED_VERSION) {
+    return false;
+  }
+  // 2. User already confirmed/applied this version -> never re-prompt in a loop
+  if (readSeenAppVersion() === normalizedTarget) {
+    return false;
+  }
+  return true;
+}
+
+function isDismissedInCurrentSession(targetVersion: string): boolean {
+  const dismissed = readSessionDismissedVersion();
+  return Boolean(dismissed && dismissed === normalizeVersionTag(targetVersion));
 }
 
 export function useAppUpdate() {
@@ -73,16 +143,32 @@ export function useAppUpdate() {
   const [isUpdating, setIsUpdating] = useState(false);
   const [lastCheckedAt, setLastCheckedAt] = useState<string | null>(null);
 
-  // Auto-open What's New modal whenever current version differs from lastSeenAppVersion
+  // Auto-open What's New modal once per newly loaded version
   const [showWhatsNew, setShowWhatsNew] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
-    return readLastSeenVersion() !== CURRENT_APP_RELEASE.version;
+    return readLastWhatsNewVersion() !== LOADED_VERSION;
   });
 
   const registrationRef = useRef<ServiceWorkerRegistration | null>(null);
   const updateSWRef = useRef<((reloadPage?: boolean) => Promise<void>) | null>(null);
   const lastAutoCheckMsRef = useRef<number>(0);
   const hasReloadedRef = useRef<boolean>(false);
+
+  // Clean up any cache-busting query param (?_updated=...) left from a previous update reload
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.location.search) return;
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('_updated')) {
+        url.searchParams.delete('_updated');
+        const nextSearch = url.searchParams.toString();
+        const nextUrl = `${url.pathname}${nextSearch ? `?${nextSearch}` : ''}${url.hash}`;
+        window.history.replaceState({}, document.title, nextUrl);
+      }
+    } catch {
+      // Ignore URL parsing errors
+    }
+  }, []);
 
   const fetchRemoteManifest = useCallback(async (): Promise<AppReleaseInfo | null> => {
     const res = await fetch(`/version.json?t=${Date.now()}`, {
@@ -97,15 +183,29 @@ export function useAppUpdate() {
     return parseVersionManifest(raw);
   }, []);
 
-  const markUpdateAvailable = useCallback(
-    (nextRelease?: AppReleaseInfo | null, forceShowBanner = false) => {
-      setHasUpdate(true);
-      if (nextRelease) {
-        setRemoteRelease(nextRelease);
+  const evaluateAndMarkUpdate = useCallback(
+    (manifest: AppReleaseInfo | null, options?: { manual?: boolean }): boolean => {
+      const manual = Boolean(options?.manual);
+      if (!manifest) return false;
+
+      const targetVersion = normalizeVersionTag(manifest.version);
+      if (!isRemoteVersionNewerAndUnseen(targetVersion)) {
+        setHasUpdate(false);
+        return false;
       }
-      if (forceShowBanner) {
+
+      setHasUpdate(true);
+      setRemoteRelease(manifest);
+
+      if (manual) {
+        clearSessionDismissedVersion();
+        setBannerDismissed(false);
+      } else if (isDismissedInCurrentSession(targetVersion)) {
+        setBannerDismissed(true);
+      } else {
         setBannerDismissed(false);
       }
+      return true;
     },
     []
   );
@@ -132,17 +232,13 @@ export function useAppUpdate() {
       }
 
       try {
-        // 1. Trigger Service Worker update check if registered
-        let swHasWaiting = false;
+        // 1. Ask registered Service Worker to check for any new script in background
         const reg = registrationRef.current;
         if (reg) {
           try {
             await reg.update();
           } catch {
             // Ignore transient SW update check errors
-          }
-          if (reg.waiting) {
-            swHasWaiting = true;
           }
         }
 
@@ -151,26 +247,11 @@ export function useAppUpdate() {
         setLastCheckedAt(new Date().toISOString());
 
         if (!manifest) {
-          if (swHasWaiting) {
-            markUpdateAvailable(remoteRelease, manual);
-            return { status: 'update-available', remoteRelease: remoteRelease || undefined };
-          }
           return { status: 'error' };
         }
 
-        const versionChanged =
-          Boolean(manifest.version) && manifest.version !== CURRENT_APP_RELEASE.version;
-        const buildIdChanged =
-          Boolean(manifest.buildId) &&
-          Boolean(CURRENT_APP_RELEASE.buildId) &&
-          manifest.buildId !== CURRENT_APP_RELEASE.buildId;
-        const buildTimeChanged =
-          Boolean(manifest.buildTime) &&
-          Boolean(CURRENT_APP_RELEASE.buildTime) &&
-          manifest.buildTime !== CURRENT_APP_RELEASE.buildTime;
-
-        if (versionChanged || buildIdChanged || buildTimeChanged || swHasWaiting) {
-          markUpdateAvailable(manifest, manual || !hasUpdate);
+        const shouldPrompt = evaluateAndMarkUpdate(manifest, { manual });
+        if (shouldPrompt) {
           return { status: 'update-available', remoteRelease: manifest };
         }
 
@@ -183,7 +264,7 @@ export function useAppUpdate() {
         }
       }
     },
-    [fetchRemoteManifest, hasUpdate, markUpdateAvailable, remoteRelease]
+    [evaluateAndMarkUpdate, fetchRemoteManifest, hasUpdate, remoteRelease]
   );
 
   // Register Service Worker in prompt mode & listen for waiting / updatefound
@@ -193,13 +274,13 @@ export function useAppUpdate() {
     }
 
     const handleSwWaitingDetected = () => {
-      // Immediately fetch remote version.json so the update banner previews remote title & version
+      // Always verify remote version.json before popping up the prompt so the same version never loops
       fetchRemoteManifest()
         .then((manifest) => {
-          markUpdateAvailable(manifest, true);
+          evaluateAndMarkUpdate(manifest, { manual: false });
         })
         .catch(() => {
-          markUpdateAvailable(null, true);
+          // Do not show a blind update prompt if manifest cannot be verified
         });
     };
 
@@ -242,7 +323,7 @@ export function useAppUpdate() {
         })
         .catch(() => {});
     }
-  }, [fetchRemoteManifest, markUpdateAvailable]);
+  }, [evaluateAndMarkUpdate, fetchRemoteManifest]);
 
   // Auto-check triggers: startup, foreground resume (visibilitychange / focus), and every 10 minutes
   useEffect(() => {
@@ -279,29 +360,36 @@ export function useAppUpdate() {
 
   /**
    * Painless one-tap update:
-   * - Clears ONLY static asset Cache Storage (caches.keys()).
-   * - NEVER clears localStorage (GAS URL, member keys, baby profiles, logs stay 100% preserved).
-   * - Sends SKIP_WAITING to waiting SW and reloads cleanly.
+   * 1. Record latestVersion into localStorage('seenAppVersion') FIRST so reload never re-prompts in a loop.
+   * 2. Trigger registration.update() and postMessage({ type: 'SKIP_WAITING' }) to waiting SW.
+   * 3. Clear old Cache Storage entries (caches.keys()) while keeping localStorage 100% untouched.
+   * 4. Reload cleanly with cache-busting query param so iOS/PWA fetches fresh HTML & assets.
    */
   const applyUpdate = useCallback(async () => {
     if (isUpdating) return;
     setIsUpdating(true);
 
+    const latestVersion = normalizeVersionTag(remoteRelease?.version || LOADED_VERSION);
+
+    // Step 1: Mark this version as seen BEFORE reloading to permanently break any prompt loop
+    writeSeenAppVersion(latestVersion);
+    clearSessionDismissedVersion();
+    setHasUpdate(false);
+    setBannerDismissed(true);
+
     const triggerCleanReload = () => {
       if (hasReloadedRef.current) return;
       hasReloadedRef.current = true;
-      window.location.reload();
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.set('_updated', String(Date.now()));
+        window.location.replace(url.toString());
+      } catch {
+        window.location.reload();
+      }
     };
 
-    try {
-      if (typeof window !== 'undefined' && 'caches' in window) {
-        const cacheNames = await window.caches.keys();
-        await Promise.all(cacheNames.map((name) => window.caches.delete(name)));
-      }
-    } catch {
-      // Proceed even if Cache Storage access is restricted
-    }
-
+    // Step 2: Update SW registration & activate waiting worker via SKIP_WAITING
     try {
       if ('serviceWorker' in navigator) {
         navigator.serviceWorker.addEventListener('controllerchange', triggerCleanReload, {
@@ -312,25 +400,56 @@ export function useAppUpdate() {
           registrationRef.current ||
           (await navigator.serviceWorker.getRegistration().catch(() => undefined));
 
-        if (reg?.waiting) {
-          reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+        if (reg) {
+          try {
+            await reg.update();
+          } catch {
+            // Proceed even if update check fails offline
+          }
+
+          if (reg.waiting) {
+            reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+          } else if (reg.installing) {
+            const installing = reg.installing;
+            installing.addEventListener('statechange', () => {
+              if (installing.state === 'installed' && reg.waiting) {
+                reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+              }
+            });
+          } else if (updateSWRef.current) {
+            await updateSWRef.current(false).catch(() => {});
+          }
         } else if (updateSWRef.current) {
           await updateSWRef.current(false).catch(() => {});
         }
       }
     } catch {
-      // Safety fallback reload below
+      // Proceed to cache cleanup and reload
     }
 
-    window.setTimeout(triggerCleanReload, 750);
-  }, [isUpdating]);
+    // Step 3: Clear old static Cache Storage entries (NEVER touches localStorage!)
+    try {
+      if (typeof window !== 'undefined' && 'caches' in window) {
+        const cacheNames = await window.caches.keys();
+        await Promise.all(cacheNames.map((name) => window.caches.delete(name)));
+      }
+    } catch {
+      // Proceed even if Cache Storage access is restricted
+    }
+
+    // Step 4: Safety reload even if controllerchange doesn't fire (e.g., no waiting SW)
+    window.setTimeout(triggerCleanReload, 500);
+  }, [isUpdating, remoteRelease]);
 
   const dismissBanner = useCallback(() => {
+    const targetVersion = normalizeVersionTag(remoteRelease?.version || LOADED_VERSION);
+    writeSessionDismissedVersion(targetVersion);
     setBannerDismissed(true);
-  }, []);
+  }, [remoteRelease]);
 
   const closeWhatsNew = useCallback(() => {
-    writeLastSeenVersion(CURRENT_APP_RELEASE.version);
+    writeLastWhatsNewVersion(LOADED_VERSION);
+    writeSeenAppVersion(LOADED_VERSION);
     setShowWhatsNew(false);
   }, []);
 
@@ -340,9 +459,9 @@ export function useAppUpdate() {
 
   return {
     currentRelease: CURRENT_APP_RELEASE,
-    appVersion: CURRENT_APP_RELEASE.version,
+    appVersion: LOADED_VERSION,
     remoteRelease,
-    remoteVersion: remoteRelease?.version || null,
+    remoteVersion: remoteRelease ? normalizeVersionTag(remoteRelease.version) : null,
     remoteTitle: remoteRelease?.title || null,
     hasUpdate,
     showUpdateBanner: hasUpdate && !bannerDismissed,

@@ -5,6 +5,7 @@ import {
   ChevronRight,
   PencilLine,
   Save,
+  Trash2,
   User,
   X,
 } from 'lucide-react';
@@ -22,6 +23,9 @@ interface PhotoLightboxModalProps {
   onChangeIndex: (nextIndex: number) => void;
   onClose: () => void;
   onSaveNote?: (log: DailyLogItem, nextNote: string) => void;
+  onEditPhoto?: (entry: PhotoEntry) => void;
+  onDeletePhoto?: (entry: PhotoEntry) => void;
+  onOpenComments?: (entry: PhotoEntry) => void;
   onEditingChange?: (isEditing: boolean) => void;
 }
 
@@ -33,6 +37,9 @@ export const PhotoLightboxModal: React.FC<PhotoLightboxModalProps> = ({
   onChangeIndex,
   onClose,
   onSaveNote,
+  onEditPhoto,
+  onDeletePhoto,
+  onOpenComments,
   onEditingChange,
 }) => {
   const touchStartXRef = useRef<number | null>(null);
@@ -328,20 +335,60 @@ export const PhotoLightboxModal: React.FC<PhotoLightboxModalProps> = ({
               )}
             </div>
 
-            {onSaveNote && (
-              <button
-                type="button"
-                onClick={startEditing}
-                className={`shrink-0 min-h-[38px] px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap active:scale-95 transition-transform ${
-                  entry.customNote
-                    ? 'bg-white/14 hover:bg-white/22 text-white border border-white/15'
-                    : 'bg-[#6B9080] hover:bg-[#5E8272] text-white shadow-sm'
-                }`}
-              >
-                <PencilLine className="w-3.5 h-3.5 shrink-0" />
-                <span>{entry.customNote ? '編輯備註' : '補寫可愛備註'}</span>
-              </button>
-            )}
+            <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+              {onOpenComments && (
+                <button
+                  type="button"
+                  onClick={() => onOpenComments(entry)}
+                  aria-label="開啟照片留言面板"
+                  className="min-h-[38px] px-3 rounded-xl bg-white/14 hover:bg-white/22 border border-white/15 text-xs font-semibold text-white inline-flex items-center gap-1 whitespace-nowrap active:scale-95 transition-transform"
+                >
+                  <span>💬</span>
+                  <span className="font-num">
+                    {entry.comments.length > 0 ? entry.comments.length : '留言'}
+                  </span>
+                </button>
+              )}
+
+              {entry.isQuickPhoto && onEditPhoto ? (
+                <button
+                  type="button"
+                  onClick={() => onEditPhoto(entry)}
+                  aria-label="編輯照片日期與備註"
+                  className="shrink-0 min-h-[38px] px-3 rounded-xl bg-white/14 hover:bg-white/22 text-white border border-white/15 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap active:scale-95 transition-transform"
+                >
+                  <PencilLine className="w-3.5 h-3.5 shrink-0" />
+                  <span>編輯</span>
+                </button>
+              ) : (
+                onSaveNote && (
+                  <button
+                    type="button"
+                    onClick={startEditing}
+                    className={`shrink-0 min-h-[38px] px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap active:scale-95 transition-transform ${
+                      entry.customNote
+                        ? 'bg-white/14 hover:bg-white/22 text-white border border-white/15'
+                        : 'bg-[#6B9080] hover:bg-[#5E8272] text-white shadow-sm'
+                    }`}
+                  >
+                    <PencilLine className="w-3.5 h-3.5 shrink-0" />
+                    <span>{entry.customNote ? '編輯備註' : '補寫可愛備註'}</span>
+                  </button>
+                )
+              )}
+
+              {entry.isQuickPhoto && onDeletePhoto && (
+                <button
+                  type="button"
+                  onClick={() => onDeletePhoto(entry)}
+                  aria-label="刪除照片"
+                  className="shrink-0 min-h-[38px] px-3 rounded-xl bg-[#D68C7C]/25 hover:bg-[#D68C7C]/40 text-[#FFD0C5] border border-[#D68C7C]/40 text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap active:scale-95 transition-transform"
+                >
+                  <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>刪除</span>
+                </button>
+              )}
+            </div>
           </div>
         )}
 

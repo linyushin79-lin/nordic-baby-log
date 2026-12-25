@@ -14,8 +14,11 @@ import {
   MedicalRecord,
   MemberRole,
   OfflineQueueItem,
+  PendingWorkspaceInvite,
+  PhotoComment,
   PrimaryAllowedTab,
   QuickTagCategory,
+  SavedWorkspace,
   SyncPayload,
   SyncStatus,
   TabKey,
@@ -41,7 +44,29 @@ const STORAGE_KEYS = {
   ACTIVE_BABY_ID: 'nordic_baby_active_baby_id_v1',
   INVITE_SESSION: 'nordic_baby_invite_session_v1',
   CLOUD_MEMBER: 'nordic_baby_cloud_member_v1',
+  WORKSPACES: 'nordic_baby_workspaces_v1',
+  ACTIVE_WORKSPACE_ID: 'nordic_baby_active_workspace_v1',
 };
+
+const DEFAULT_WORKSPACE_ID = 'ws-default';
+const MAX_LOCAL_CACHE_LOGS = 200;
+const FALLBACK_LOCAL_CACHE_LOGS = 100;
+
+function wsDataKey(wsId: string): string {
+  return `nordic_baby_ws_${wsId}_data_v1`;
+}
+function wsQueueKey(wsId: string): string {
+  return `nordic_baby_ws_${wsId}_queue_v1`;
+}
+function wsCloudMemberKey(wsId: string): string {
+  return `nordic_baby_ws_${wsId}_cloud_member_v1`;
+}
+function wsActiveBabyKey(wsId: string): string {
+  return `nordic_baby_ws_${wsId}_active_baby_v1`;
+}
+function wsInviteSessionKey(wsId: string): string {
+  return `nordic_baby_ws_${wsId}_invite_session_v1`;
+}
 
 export function isDemoLogItem(item: DailyLogItem): boolean {
   return Boolean(item.isDemo) || /-demo-\d+$/i.test(item.id);
@@ -113,27 +138,35 @@ function stripDemoRecordsFromSnapshot(snapshot: SyncPayload): SyncPayload {
 }
 
 /**
- * Slims a SyncPayload before writing to localStorage so cold startup stays fast:
- * 1. Whenever a log already has a cloud photoDriveUrl, strip its heavy Base64 photoDataUrl.
- * 2. Avoid duplicating avatarDataUrl across both profile and babies[0] (normalizePayload restores it).
+ * Slims a SyncPayload ONLY for localStorage caching (never mutates in-memory React state or cloud doPost payloads):
+ * 1. Keeps at most `maxLogs` (default 200) newest logs sorted by timestamp descending.
+ * 2. Whenever a log already has a cloud photoDriveUrl, strips its heavy Base64 photoDataUrl (pending offline uploads stay intact).
+ * 3. Avoids duplicating avatarDataUrl across both profile and babies[0] (normalizePayload restores it on read).
  */
-function slimPayloadForLocalCache(payload: SyncPayload): SyncPayload {
-  let logsChanged = false;
-  const slimLogs: DailyLogItem[] = Array.isArray(payload.logs)
-    ? payload.logs.map((item) => {
-        if (!item.photoDriveUrl) return item;
-        const directUrl = resolveImageUrl(item.photoDriveUrl) || item.photoDriveUrl;
-        if (!item.photoDataUrl && directUrl === item.photoDriveUrl) {
-          return item;
-        }
-        logsChanged = true;
-        const copy: DailyLogItem = { ...item, photoDriveUrl: directUrl };
-        if (copy.photoDataUrl !== undefined) {
-          delete copy.photoDataUrl;
-        }
-        return copy;
-      })
-    : [];
+function slimPayloadForLocalCache(
+  payload: SyncPayload,
+  maxLogs = MAX_LOCAL_CACHE_LOGS
+): SyncPayload {
+  const rawLogs = Array.isArray(payload.logs) ? payload.logs : [];
+  let sourceLogs = rawLogs;
+  if (rawLogs.length > maxLogs) {
+    sourceLogs = [...rawLogs]
+      .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
+      .slice(0, maxLogs);
+  }
+
+  const slimLogs: DailyLogItem[] = sourceLogs.map((item) => {
+    if (!item.photoDriveUrl) return item;
+    const directUrl = resolveImageUrl(item.photoDriveUrl) || item.photoDriveUrl;
+    if (!item.photoDataUrl && directUrl === item.photoDriveUrl) {
+      return item;
+    }
+    const copy: DailyLogItem = { ...item, photoDriveUrl: directUrl };
+    if (copy.photoDataUrl !== undefined) {
+      delete copy.photoDataUrl;
+    }
+    return copy;
+  });
 
   const firstBaby = Array.isArray(payload.babies) ? payload.babies[0] : undefined;
   const canDedupeProfileAvatar = Boolean(
@@ -144,17 +177,52 @@ function slimPayloadForLocalCache(payload: SyncPayload): SyncPayload {
       payload.profile.avatarDataUrl
   );
 
-  if (!logsChanged && !canDedupeProfileAvatar) {
-    return payload;
-  }
-
   return {
     ...payload,
     profile: canDedupeProfileAvatar
       ? { ...payload.profile, avatarDataUrl: undefined }
       : payload.profile,
-    logs: logsChanged ? slimLogs : payload.logs,
+    logs: slimLogs,
   };
+}
+
+function persistWorkspaceDataSafe(
+  wsId: string,
+  payload: SyncPayload,
+  allWorkspaceIds: string[]
+): void {
+  const key = wsDataKey(wsId);
+  try {
+    localStorage.setItem(key, JSON.stringify(slimPayloadForLocalCache(payload, MAX_LOCAL_CACHE_LOGS)));
+    return;
+  } catch {
+    // QuotaExceededError or storage pressure: evict non-active workspace logs caches first
+    // (strictly preserving savedWorkspaces connection URLs & keys!)
+    try {
+      for (const otherId of allWorkspaceIds) {
+        if (otherId !== wsId) {
+          localStorage.removeItem(wsDataKey(otherId));
+        }
+      }
+      localStorage.removeItem(STORAGE_KEYS.DATA);
+      localStorage.removeItem(STORAGE_KEYS.DEMO_ARCHIVE);
+      localStorage.setItem(
+        key,
+        JSON.stringify(slimPayloadForLocalCache(payload, MAX_LOCAL_CACHE_LOGS))
+      );
+      return;
+    } catch {
+      // Final fallback: trim active workspace local cache to newest 100 logs
+      try {
+        localStorage.setItem(
+          key,
+          JSON.stringify(slimPayloadForLocalCache(payload, FALLBACK_LOCAL_CACHE_LOGS))
+        );
+      } catch {
+        // Swallow silently so the app never crashes even under extreme storage limits
+      }
+    }
+  }
 }
 
 function safeReadJson<T>(key: string, fallback: T): T {
@@ -516,7 +584,35 @@ function normalizePayload(raw: SyncPayload): SyncPayload {
 export interface ParsedInviteLink {
   apiUrl: string | null;
   accessKey: string | null;
+  inviteName?: string;
+  inviteRole?: MemberRole;
+  inviteRoleLabel?: string;
   session: InviteSession | null;
+}
+
+function parseRoleFromParam(rawRole: string | null): {
+  role?: MemberRole;
+  label?: string;
+} {
+  if (!rawRole) return {};
+  const trimmed = rawRole.trim();
+  const lower = trimmed.toLowerCase();
+  if (lower === 'admin' || trimmed.includes('管理員')) {
+    return { role: 'admin', label: '管理員' };
+  }
+  if (lower === 'collaborator' || trimmed.includes('協作') || trimmed.includes('可記錄')) {
+    return { role: 'collaborator', label: '可記錄' };
+  }
+  if (lower === 'viewer' || trimmed.includes('檢視')) {
+    return { role: 'viewer', label: '僅檢視' };
+  }
+  return { label: trimmed };
+}
+
+export function getRoleDisplayLabel(role: MemberRole): string {
+  if (role === 'admin') return '管理員';
+  if (role === 'collaborator') return '可記錄';
+  return '僅檢視';
 }
 
 export function parseInviteLinkString(rawInput: string): ParsedInviteLink {
@@ -530,22 +626,20 @@ export function parseInviteLinkString(rawInput: string): ParsedInviteLink {
   try {
     const parsed = new URL(candidate);
     const params = parsed.searchParams;
-    const apiUrl = (params.get('api') || params.get('syncUrl') || '').trim() || null;
-    const accessKey = (params.get('key') || params.get('token') || '').trim() || null;
+    const apiUrl =
+      (params.get('inviteUrl') || params.get('api') || params.get('syncUrl') || '').trim() || null;
+    const accessKey =
+      (params.get('inviteKey') || params.get('key') || params.get('token') || '').trim() || null;
     const memberId = (params.get('memberId') || '').trim();
-    const fallbackName = params.get('name')?.trim() || undefined;
-    const rawRole = params.get('role');
-    const fallbackRole: MemberRole | undefined =
-      rawRole === 'admin' || rawRole === 'collaborator' || rawRole === 'viewer'
-        ? rawRole
-        : undefined;
+    const inviteName = (params.get('inviteName') || params.get('name') || '').trim() || undefined;
+    const parsedRole = parseRoleFromParam(params.get('inviteRole') || params.get('role'));
     const rawDays = params.get('days');
     const parsedDaysNum = rawDays ? Number(rawDays) : NaN;
     const fallbackDays: ViewDaysLimit =
       Number.isFinite(parsedDaysNum) && parsedDaysNum > 0 ? Math.round(parsedDaysNum) : null;
     const rawTabs = params.get('tabs');
     const fallbackAllowedTabs: AllowedTabCode[] | undefined = rawTabs
-      ? normalizeAllowedTabs(rawTabs, fallbackRole || 'viewer')
+      ? normalizeAllowedTabs(rawTabs, parsedRole.role || 'viewer')
       : undefined;
 
     const session: InviteSession | null =
@@ -553,8 +647,8 @@ export function parseInviteLinkString(rawInput: string): ParsedInviteLink {
         ? {
             memberId,
             token: accessKey,
-            fallbackName,
-            fallbackRole,
+            fallbackName: inviteName,
+            fallbackRole: parsedRole.role,
             fallbackDays,
             fallbackAllowedTabs,
           }
@@ -565,18 +659,57 @@ export function parseInviteLinkString(rawInput: string): ParsedInviteLink {
       return { apiUrl: candidate, accessKey, session };
     }
 
-    return { apiUrl, accessKey, session };
+    return {
+      apiUrl,
+      accessKey,
+      inviteName,
+      inviteRole: parsedRole.role,
+      inviteRoleLabel: parsedRole.label,
+      session,
+    };
   } catch {
     return { apiUrl: null, accessKey: null, session: null };
   }
 }
 
-function readInviteParamsFromUrl(): {
+function readPendingWorkspaceInviteFromUrl(): PendingWorkspaceInvite | null {
+  if (typeof window === 'undefined' || !window.location.search) return null;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const inviteUrl = (params.get('inviteUrl') || '').trim();
+    const inviteKey = (params.get('inviteKey') || '').trim();
+    if (!inviteUrl || !inviteKey || !isValidGasUrl(inviteUrl)) {
+      return null;
+    }
+    const inviteName = (params.get('inviteName') || '').trim() || '寶寶';
+    const parsedRole = parseRoleFromParam(params.get('inviteRole'));
+    const role: MemberRole = parsedRole.role || 'viewer';
+    const inviteRoleLabel = parsedRole.label || getRoleDisplayLabel(role);
+    return {
+      inviteUrl,
+      inviteKey,
+      inviteName,
+      inviteRole: role,
+      inviteRoleLabel,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function readLegacyInviteParamsFromUrl(): {
   session: InviteSession | null;
   syncUrl: string | null;
   syncKey: string | null;
 } {
-  if (typeof window === 'undefined') return { session: null, syncUrl: null, syncKey: null };
+  if (typeof window === 'undefined' || !window.location.search) {
+    return { session: null, syncUrl: null, syncKey: null };
+  }
+  const params = new URLSearchParams(window.location.search);
+  // New v2.5.0 invite flow (?inviteUrl=...&inviteKey=...) is handled via confirmation modal, not silent overwrite
+  if (params.get('inviteUrl') && params.get('inviteKey')) {
+    return { session: null, syncUrl: null, syncKey: null };
+  }
   const parsed = parseInviteLinkString(window.location.href);
   return {
     session: parsed.session,
@@ -585,125 +718,237 @@ function readInviteParamsFromUrl(): {
   };
 }
 
+function loadInitialWorkspacesAndMigrate(): {
+  workspaces: SavedWorkspace[];
+  activeWorkspaceId: string;
+} {
+  const stored = safeReadJson<SavedWorkspace[] | null>(STORAGE_KEYS.WORKSPACES, null);
+  if (Array.isArray(stored) && stored.length > 0) {
+    const valid = stored.filter((w) => w && typeof w.id === 'string' && w.id.trim().length > 0);
+    if (valid.length > 0) {
+      let activeId = DEFAULT_WORKSPACE_ID;
+      try {
+        const savedActive = localStorage.getItem(STORAGE_KEYS.ACTIVE_WORKSPACE_ID) || '';
+        activeId = valid.some((w) => w.id === savedActive) ? savedActive : valid[0].id;
+      } catch {
+        activeId = valid[0].id;
+      }
+      return { workspaces: valid, activeWorkspaceId: activeId };
+    }
+  }
+
+  // Seamless migration from single-workspace legacy localStorage into DEFAULT_WORKSPACE_ID
+  let legacyGas = '';
+  let legacyKey = '';
+  let legacyActiveBaby = '';
+  try {
+    legacyGas = (localStorage.getItem(STORAGE_KEYS.GAS_URL) || '').trim();
+    legacyKey = (localStorage.getItem(STORAGE_KEYS.SYNC_KEY) || '').trim();
+    legacyActiveBaby = (localStorage.getItem(STORAGE_KEYS.ACTIVE_BABY_ID) || '').trim();
+  } catch {
+    // ignore
+  }
+  const legacyData = safeReadJson<SyncPayload | null>(STORAGE_KEYS.DATA, null);
+  const legacyQueue = safeReadJson<OfflineQueueItem[]>(STORAGE_KEYS.OFFLINE_QUEUE, []);
+  const legacyCloudMember = safeReadJson<FamilyMember | null>(STORAGE_KEYS.CLOUD_MEMBER, null);
+  const legacyInviteSession = safeReadJson<InviteSession | null>(STORAGE_KEYS.INVITE_SESSION, null);
+
+  const defaultLabel =
+    legacyData?.profile?.name?.trim() ||
+    (isValidGasUrl(legacyGas) ? '我的寶寶空間' : '小知知');
+
+  const defaultWorkspace: SavedWorkspace = {
+    id: DEFAULT_WORKSPACE_ID,
+    label: defaultLabel,
+    gasUrl: legacyGas,
+    accessKey: legacyKey,
+    role: legacyCloudMember?.role || 'admin',
+    lastSyncedAt: legacyData?.updatedAt || null,
+  };
+
+  try {
+    if (legacyData && legacyData.profile && Array.isArray(legacyData.logs)) {
+      persistWorkspaceDataSafe(DEFAULT_WORKSPACE_ID, legacyData, [DEFAULT_WORKSPACE_ID]);
+    }
+    if (legacyQueue.length > 0) {
+      localStorage.setItem(wsQueueKey(DEFAULT_WORKSPACE_ID), JSON.stringify(legacyQueue));
+    }
+    if (legacyCloudMember) {
+      localStorage.setItem(
+        wsCloudMemberKey(DEFAULT_WORKSPACE_ID),
+        JSON.stringify(legacyCloudMember)
+      );
+    }
+    if (legacyActiveBaby) {
+      localStorage.setItem(wsActiveBabyKey(DEFAULT_WORKSPACE_ID), legacyActiveBaby);
+    }
+    if (legacyInviteSession) {
+      localStorage.setItem(
+        wsInviteSessionKey(DEFAULT_WORKSPACE_ID),
+        JSON.stringify(legacyInviteSession)
+      );
+    }
+    localStorage.setItem(STORAGE_KEYS.WORKSPACES, JSON.stringify([defaultWorkspace]));
+    localStorage.setItem(STORAGE_KEYS.ACTIVE_WORKSPACE_ID, DEFAULT_WORKSPACE_ID);
+  } catch {
+    // ignore storage errors
+  }
+
+  return { workspaces: [defaultWorkspace], activeWorkspaceId: DEFAULT_WORKSPACE_ID };
+}
+
+function loadCachedWorkspacePayload(
+  wsId: string,
+  boundGasUrl: string,
+  allWorkspaceIds: string[]
+): SyncPayload {
+  const saved =
+    safeReadJson<SyncPayload | null>(wsDataKey(wsId), null) ||
+    (wsId === DEFAULT_WORKSPACE_ID
+      ? safeReadJson<SyncPayload | null>(STORAGE_KEYS.DATA, null)
+      : null);
+
+  const hasBoundCloud = isValidGasUrl(boundGasUrl);
+
+  // Cloud-bound mode: strictly disable Demo Mode generator; archive any leftover demo payload
+  if (hasBoundCloud) {
+    if (saved && saved.profile && Array.isArray(saved.logs) && !isDemoPayload(saved)) {
+      return normalizePayload({ ...saved, isDemoData: false });
+    }
+    if (saved && isDemoPayload(saved)) {
+      archiveDemoPayloadToStorage(saved);
+      try {
+        localStorage.removeItem(wsQueueKey(wsId));
+        if (wsId === DEFAULT_WORKSPACE_ID) {
+          localStorage.removeItem(STORAGE_KEYS.OFFLINE_QUEUE);
+        }
+      } catch {
+        // ignore
+      }
+    }
+    const cleanEmpty = normalizePayload(createEmptyCloudPayload());
+    persistWorkspaceDataSafe(wsId, cleanEmpty, allWorkspaceIds);
+    return cleanEmpty;
+  }
+
+  // Local Demo Mode (no cloud URL bound)
+  const isUntouchedLegacyDemo =
+    saved &&
+    saved.profile?.id === 'baby-demo-1' &&
+    saved.profile?.name === '小栗子' &&
+    (!saved.babies || saved.babies.length === 1);
+
+  if (saved && saved.profile && Array.isArray(saved.logs) && !isUntouchedLegacyDemo) {
+    const normalized = normalizePayload(saved);
+    const upgradeDemoSupps = (b: BabyProfile): BabyProfile => {
+      const isOldDefault =
+        b.id === 'baby-demo-1' &&
+        b.dailySupplements.length === 2 &&
+        b.dailySupplements[0] === '維生素 D3' &&
+        b.dailySupplements[1] === '益生菌' &&
+        (!b.supplementReminders || Object.keys(b.supplementReminders).length === 0);
+      if (!isOldDefault) return b;
+      return {
+        ...b,
+        dailySupplements: ['寶乖亞 D3 益生菌'],
+        supplementReminders: {
+          '寶乖亞 D3 益生菌': { enabled: false, timeHHMM: '10:00' },
+        },
+      };
+    };
+    const upgradedBabies = (normalized.babies || [normalized.profile]).map(upgradeDemoSupps);
+    return {
+      ...normalized,
+      profile: upgradedBabies[0],
+      babies: upgradedBabies,
+      isDemoData: true,
+    };
+  }
+
+  const demo = normalizePayload(createDemoData());
+  persistWorkspaceDataSafe(wsId, demo, allWorkspaceIds);
+  return demo;
+}
+
 export function useBabyStore(options?: {
   pauseBackgroundSync?: boolean;
-  onCloudPullData?: (logs: DailyLogItem[], info: { isReset: boolean }) => void;
+  onCloudPullData?: (
+    logs: DailyLogItem[],
+    info: { isReset: boolean; workspaceId: string }
+  ) => void;
+  onLocalCommentsSaved?: (commentIds: string[], workspaceId: string) => void;
 }) {
   const isOnline = useOnlineStatus();
   const pauseBackgroundSyncRef = useRef(Boolean(options?.pauseBackgroundSync));
   pauseBackgroundSyncRef.current = Boolean(options?.pauseBackgroundSync);
   const onCloudPullDataRef = useRef(options?.onCloudPullData);
   onCloudPullDataRef.current = options?.onCloudPullData;
+  const onLocalCommentsSavedRef = useRef(options?.onLocalCommentsSaved);
+  onLocalCommentsSavedRef.current = options?.onLocalCommentsSaved;
 
-  // Check URL query params for invite-link auto-login once during initialization
-  const initialUrlInvite = useMemo(() => readInviteParamsFromUrl(), []);
+  // Boot multi-workspace registry + migrate any legacy single-space configuration
+  const initialWsBoot = useMemo(() => loadInitialWorkspacesAndMigrate(), []);
+  // Check URL query params for legacy invite auto-login vs v2.5.0 confirmation invite modal
+  const initialLegacyUrlInvite = useMemo(() => readLegacyInviteParamsFromUrl(), []);
+  const [pendingWorkspaceInvite, setPendingWorkspaceInvite] =
+    useState<PendingWorkspaceInvite | null>(() => readPendingWorkspaceInviteFromUrl());
 
-  const [data, setData] = useState<SyncPayload>(() => {
-    const saved = safeReadJson<SyncPayload | null>(STORAGE_KEYS.DATA, null);
-    let savedGas = '';
-    try {
-      savedGas = localStorage.getItem(STORAGE_KEYS.GAS_URL) || '';
-    } catch {
-      // ignore
-    }
-    const boundCloudUrl = initialUrlInvite.syncUrl || savedGas;
-    const hasBoundCloud = isValidGasUrl(boundCloudUrl);
+  const [savedWorkspaces, setSavedWorkspaces] = useState<SavedWorkspace[]>(
+    () => initialWsBoot.workspaces
+  );
+  const [activeWorkspaceId, setActiveWorkspaceId] = useState<string>(
+    () => initialWsBoot.activeWorkspaceId
+  );
 
-    // Cloud-bound mode: strictly disable Demo Mode generator; archive any leftover demo payload
-    if (hasBoundCloud) {
-      if (saved && saved.profile && Array.isArray(saved.logs) && !isDemoPayload(saved)) {
-        return normalizePayload({ ...saved, isDemoData: false });
-      }
-      if (saved && isDemoPayload(saved)) {
-        archiveDemoPayloadToStorage(saved);
-        try {
-          localStorage.removeItem(STORAGE_KEYS.OFFLINE_QUEUE);
-        } catch {
-          // ignore
-        }
-      }
-      const cleanEmpty = normalizePayload(createEmptyCloudPayload());
-      try {
-        localStorage.setItem(STORAGE_KEYS.DATA, JSON.stringify(cleanEmpty));
-      } catch {
-        // ignore
-      }
-      return cleanEmpty;
-    }
+  const savedWorkspacesRef = useRef(savedWorkspaces);
+  savedWorkspacesRef.current = savedWorkspaces;
+  const activeWorkspaceIdRef = useRef(activeWorkspaceId);
+  activeWorkspaceIdRef.current = activeWorkspaceId;
 
-    // Local Demo Mode (no cloud URL bound)
-    const isUntouchedLegacyDemo =
-      saved &&
-      saved.profile?.id === 'baby-demo-1' &&
-      saved.profile?.name === '小栗子' &&
-      (!saved.babies || saved.babies.length === 1);
-
-    if (saved && saved.profile && Array.isArray(saved.logs) && !isUntouchedLegacyDemo) {
-      const normalized = normalizePayload(saved);
-      const upgradeDemoSupps = (b: BabyProfile): BabyProfile => {
-        const isOldDefault =
-          b.id === 'baby-demo-1' &&
-          b.dailySupplements.length === 2 &&
-          b.dailySupplements[0] === '維生素 D3' &&
-          b.dailySupplements[1] === '益生菌' &&
-          (!b.supplementReminders || Object.keys(b.supplementReminders).length === 0);
-        if (!isOldDefault) return b;
-        return {
-          ...b,
-          dailySupplements: ['寶乖亞 D3 益生菌'],
-          supplementReminders: {
-            '寶乖亞 D3 益生菌': { enabled: false, timeHHMM: '10:00' },
-          },
-        };
-      };
-      const upgradedBabies = (normalized.babies || [normalized.profile]).map(upgradeDemoSupps);
-      return {
-        ...normalized,
-        profile: upgradedBabies[0],
-        babies: upgradedBabies,
-        isDemoData: true,
-      };
-    }
-    const demo = normalizePayload(createDemoData());
-    try {
-      localStorage.setItem(STORAGE_KEYS.DATA, JSON.stringify(demo));
-    } catch {
-      // ignore storage quota errors
-    }
-    return demo;
-  });
+  const activeWorkspace = useMemo(
+    () =>
+      savedWorkspaces.find((w) => w.id === activeWorkspaceId) ||
+      savedWorkspaces[0] || {
+        id: DEFAULT_WORKSPACE_ID,
+        label: '小知知',
+        gasUrl: '',
+        accessKey: '',
+        role: 'admin' as MemberRole,
+      },
+    [savedWorkspaces, activeWorkspaceId]
+  );
 
   const [gasUrl, setGasUrlState] = useState<string>(() => {
-    if (initialUrlInvite.syncUrl && isValidGasUrl(initialUrlInvite.syncUrl)) {
+    if (initialLegacyUrlInvite.syncUrl && isValidGasUrl(initialLegacyUrlInvite.syncUrl)) {
       try {
-        localStorage.setItem(STORAGE_KEYS.GAS_URL, initialUrlInvite.syncUrl);
+        localStorage.setItem(STORAGE_KEYS.GAS_URL, initialLegacyUrlInvite.syncUrl);
       } catch {
         // ignore
       }
-      return initialUrlInvite.syncUrl;
+      return initialLegacyUrlInvite.syncUrl;
     }
-    try {
-      return localStorage.getItem(STORAGE_KEYS.GAS_URL) || '';
-    } catch {
-      return '';
-    }
+    return activeWorkspace.gasUrl || '';
   });
 
   const [syncKey, setSyncKeyState] = useState<string>(() => {
-    if (initialUrlInvite.syncKey) {
+    if (initialLegacyUrlInvite.syncKey) {
       try {
-        localStorage.setItem(STORAGE_KEYS.SYNC_KEY, initialUrlInvite.syncKey);
+        localStorage.setItem(STORAGE_KEYS.SYNC_KEY, initialLegacyUrlInvite.syncKey);
       } catch {
         // ignore
       }
-      return initialUrlInvite.syncKey;
+      return initialLegacyUrlInvite.syncKey;
     }
-    try {
-      return localStorage.getItem(STORAGE_KEYS.SYNC_KEY) || '';
-    } catch {
-      return '';
-    }
+    return activeWorkspace.accessKey || '';
   });
+
+  const [data, setData] = useState<SyncPayload>(() =>
+    loadCachedWorkspacePayload(
+      initialWsBoot.activeWorkspaceId,
+      initialLegacyUrlInvite.syncUrl || activeWorkspace.gasUrl || '',
+      initialWsBoot.workspaces.map((w) => w.id)
+    )
+  );
 
   const [geminiApiKey, setGeminiApiKeyState] = useState<string>(() => {
     try {
@@ -714,32 +959,35 @@ export function useBabyStore(options?: {
   });
 
   const [inviteSession, setInviteSessionState] = useState<InviteSession | null>(() => {
-    if (initialUrlInvite.session) {
+    if (initialLegacyUrlInvite.session) {
       try {
         localStorage.setItem(
-          STORAGE_KEYS.INVITE_SESSION,
-          JSON.stringify(initialUrlInvite.session)
+          wsInviteSessionKey(initialWsBoot.activeWorkspaceId),
+          JSON.stringify(initialLegacyUrlInvite.session)
         );
       } catch {
         // ignore
       }
-      return initialUrlInvite.session;
+      return initialLegacyUrlInvite.session;
     }
-    return safeReadJson<InviteSession | null>(STORAGE_KEYS.INVITE_SESSION, null);
+    return safeReadJson<InviteSession | null>(
+      wsInviteSessionKey(initialWsBoot.activeWorkspaceId),
+      null
+    );
   });
 
   const [cloudMember, setCloudMemberState] = useState<FamilyMember | null>(() =>
-    safeReadJson<FamilyMember | null>(STORAGE_KEYS.CLOUD_MEMBER, null)
+    safeReadJson<FamilyMember | null>(wsCloudMemberKey(initialWsBoot.activeWorkspaceId), null)
   );
 
   const [activeBabyId, setActiveBabyIdState] = useState<string>(() => {
     try {
-      const saved = localStorage.getItem(STORAGE_KEYS.ACTIVE_BABY_ID);
+      const saved = localStorage.getItem(wsActiveBabyKey(initialWsBoot.activeWorkspaceId));
       if (saved) return saved;
     } catch {
       // ignore
     }
-    return 'baby-demo-1';
+    return data.babies?.[0]?.id || data.profile?.id || 'baby-demo-1';
   });
 
   const [caregiver, setCaregiverState] = useState<string>(() => {
@@ -755,7 +1003,7 @@ export function useBabyStore(options?: {
   );
 
   const [offlineQueue, setOfflineQueue] = useState<OfflineQueueItem[]>(() =>
-    safeReadJson<OfflineQueueItem[]>(STORAGE_KEYS.OFFLINE_QUEUE, [])
+    safeReadJson<OfflineQueueItem[]>(wsQueueKey(initialWsBoot.activeWorkspaceId), [])
   );
 
   const [activeSleep, setActiveSleepState] = useState<ActiveSleepSession | null>(() =>
@@ -764,11 +1012,16 @@ export function useBabyStore(options?: {
 
   const [syncStatus, setSyncStatus] = useState<SyncStatus>(() => {
     if (!isValidGasUrl(gasUrl)) return 'demo';
-    const queue = safeReadJson<OfflineQueueItem[]>(STORAGE_KEYS.OFFLINE_QUEUE, []);
+    const queue = safeReadJson<OfflineQueueItem[]>(
+      wsQueueKey(initialWsBoot.activeWorkspaceId),
+      []
+    );
     return queue.length > 0 ? 'offline_pending' : 'synced';
   });
 
-  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(
+    () => activeWorkspace.lastSyncedAt || null
+  );
   const [syncError, setSyncError] = useState<string | null>(null);
 
   const dataRef = useRef(data);
@@ -903,6 +1156,7 @@ export function useBabyStore(options?: {
 
   const effectiveCaregiver = resolvedInvite.effectiveName;
   const currentRole: MemberRole = resolvedInvite.role;
+  const currentMemberId: string = resolvedInvite.member?.id || (currentRole === 'admin' ? 'admin' : '');
   const viewDaysLimit: ViewDaysLimit = resolvedInvite.viewDaysLimit;
   const allowedTabs: AllowedTabCode[] = resolvedInvite.allowedTabs;
   const allowedNavTabs = useMemo(
@@ -963,19 +1217,36 @@ export function useBabyStore(options?: {
     primaryBabyId,
   ]);
 
-  const persistData = useCallback((next: SyncPayload) => {
-    try {
-      const slimmed = slimPayloadForLocalCache(next);
-      localStorage.setItem(STORAGE_KEYS.DATA, JSON.stringify(slimmed));
-    } catch {
-      // ignore
-    }
+  const updateWorkspaceRecord = useCallback(
+    (wsId: string, patch: Partial<SavedWorkspace>) => {
+      setSavedWorkspaces((prev) => {
+        const next = prev.map((w) => (w.id === wsId ? { ...w, ...patch } : w));
+        savedWorkspacesRef.current = next;
+        try {
+          localStorage.setItem(STORAGE_KEYS.WORKSPACES, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
+    },
+    []
+  );
+
+  const persistData = useCallback((next: SyncPayload, wsIdOverride?: string) => {
+    const targetWsId = wsIdOverride || activeWorkspaceIdRef.current;
+    persistWorkspaceDataSafe(
+      targetWsId,
+      next,
+      savedWorkspacesRef.current.map((w) => w.id)
+    );
   }, []);
 
-  const persistQueue = useCallback((nextQueue: OfflineQueueItem[]) => {
+  const persistQueue = useCallback((nextQueue: OfflineQueueItem[], wsIdOverride?: string) => {
+    const targetWsId = wsIdOverride || activeWorkspaceIdRef.current;
     setOfflineQueue(nextQueue);
     try {
-      localStorage.setItem(STORAGE_KEYS.OFFLINE_QUEUE, JSON.stringify(nextQueue));
+      localStorage.setItem(wsQueueKey(targetWsId), JSON.stringify(nextQueue));
     } catch {
       // ignore
     }
@@ -1074,7 +1345,9 @@ export function useBabyStore(options?: {
 
         persistQueue([]);
         setSyncStatus('synced');
-        setLastSyncedAt(new Date().toISOString());
+        const syncedIso = new Date().toISOString();
+        setLastSyncedAt(syncedIso);
+        updateWorkspaceRecord(activeWorkspaceIdRef.current, { lastSyncedAt: syncedIso });
         return true;
       } catch (err) {
         const queued: OfflineQueueItem = {
@@ -1102,17 +1375,18 @@ export function useBabyStore(options?: {
         }
       }
     },
-    [persistData, persistQueue]
+    [persistData, persistQueue, updateWorkspaceRecord]
   );
 
   const pullFromCloud = useCallback(
     async (
       urlOverride?: string,
       keyOverride?: string,
-      options?: { silent?: boolean; forcePurgeDemo?: boolean }
+      options?: { silent?: boolean; forcePurgeDemo?: boolean; workspaceId?: string }
     ): Promise<{ ok: boolean; message: string }> => {
       const silent = Boolean(options?.silent);
       const forcePurgeDemo = Boolean(options?.forcePurgeDemo);
+      const targetWsId = options?.workspaceId || activeWorkspaceIdRef.current;
       const targetUrl = (urlOverride ?? gasUrlRef.current).trim();
       const targetKey = (keyOverride ?? syncKeyRef.current).trim();
       if (!isValidGasUrl(targetUrl)) {
@@ -1166,6 +1440,11 @@ export function useBabyStore(options?: {
           throw new Error(json?.error || '回傳格式錯誤，請確認 GAS 程式碼與金鑰');
         }
 
+        // Discard stale response if user switched to another workspace while GET was in flight
+        if (activeWorkspaceIdRef.current !== targetWsId) {
+          return { ok: true, message: '已切換寶寶空間，略過舊空間回應' };
+        }
+
         // Guard against overwriting newer local edits or an actively open edit modal while GET was in flight
         if (
           !forcePurgeDemo &&
@@ -1182,7 +1461,10 @@ export function useBabyStore(options?: {
           normalizedCloudMember = normalizeMemberRecord(json.member as Partial<FamilyMember>, 0);
           setCloudMemberState(normalizedCloudMember);
           try {
-            localStorage.setItem(STORAGE_KEYS.CLOUD_MEMBER, JSON.stringify(normalizedCloudMember));
+            localStorage.setItem(
+              wsCloudMemberKey(targetWsId),
+              JSON.stringify(normalizedCloudMember)
+            );
           } catch {
             // ignore
           }
@@ -1206,7 +1488,7 @@ export function useBabyStore(options?: {
         if (hadLocalDemo) {
           archiveDemoPayloadToStorage(dataRef.current);
           pendingPushSnapshotRef.current = null;
-          persistQueue([]);
+          persistQueue([], targetWsId);
           try {
             const rawSleep = safeReadJson<ActiveSleepSession | null>(STORAGE_KEYS.ACTIVE_SLEEP, null);
             if (rawSleep && rawSleep.babyId === 'baby-demo-1') {
@@ -1238,17 +1520,18 @@ export function useBabyStore(options?: {
             JSON.stringify(cloudData) !== JSON.stringify(dataRef.current);
 
           if (hasChanged) {
+            dataRef.current = cloudData;
             setData(cloudData);
-            persistData(cloudData);
+            persistData(cloudData, targetWsId);
             const validBabies = cloudData.babies || [cloudData.profile];
             if (validBabies[0]) {
               setActiveBabyIdState((curr) =>
                 validBabies.some((b) => b.id === curr) ? curr : validBabies[0].id
               );
               try {
-                const storedActive = localStorage.getItem(STORAGE_KEYS.ACTIVE_BABY_ID);
+                const storedActive = localStorage.getItem(wsActiveBabyKey(targetWsId));
                 if (!storedActive || !validBabies.some((b) => b.id === storedActive)) {
-                  localStorage.setItem(STORAGE_KEYS.ACTIVE_BABY_ID, validBabies[0].id);
+                  localStorage.setItem(wsActiveBabyKey(targetWsId), validBabies[0].id);
                 }
               } catch {
                 // ignore
@@ -1256,15 +1539,37 @@ export function useBabyStore(options?: {
             }
           }
           if (offlineQueueRef.current.length > 0) {
-            persistQueue([]);
+            persistQueue([], targetWsId);
           }
+          const syncedIso = new Date().toISOString();
           setSyncStatus('synced');
-          setLastSyncedAt(new Date().toISOString());
+          setLastSyncedAt(syncedIso);
           setSyncError(null);
+
+          // Keep workspace switcher metadata (label, role, lastSyncedAt) fresh
+          const currWs = savedWorkspacesRef.current.find((w) => w.id === targetWsId);
+          const inferredRole: MemberRole =
+            normalizedCloudMember?.role ||
+            (pulledSheetMembers?.find((m) => m.token === targetKey)?.role) ||
+            currWs?.role ||
+            'admin';
+          const cloudBabyName = cloudData.profile?.name?.trim();
+          const shouldAutoLabel =
+            cloudBabyName &&
+            (!currWs?.label ||
+              currWs.label === '我的寶寶空間' ||
+              currWs.label === '小知知' ||
+              currWs.label === '寶寶');
+          updateWorkspaceRecord(targetWsId, {
+            role: inferredRole,
+            lastSyncedAt: syncedIso,
+            ...(shouldAutoLabel ? { label: cloudBabyName } : {}),
+          });
 
           // Notify collaboration watcher (silent watermark reset on first bind / demo purge)
           onCloudPullDataRef.current?.(cloudData.logs, {
             isReset: hadLocalDemo || forcePurgeDemo,
+            workspaceId: targetWsId,
           });
 
           if (strippedLegacyCloudDemo) {
@@ -1287,19 +1592,25 @@ export function useBabyStore(options?: {
             ...createEmptyCloudPayload(),
             ...(pulledSheetMembers ? { members: pulledSheetMembers } : {}),
           });
+          dataRef.current = cleanEmpty;
           setData(cleanEmpty);
-          onCloudPullDataRef.current?.([], { isReset: true });
-          persistData(cleanEmpty);
-          persistQueue([]);
+          onCloudPullDataRef.current?.([], { isReset: true, workspaceId: targetWsId });
+          persistData(cleanEmpty, targetWsId);
+          persistQueue([], targetWsId);
           setActiveBabyIdState(cleanEmpty.babies![0].id);
           try {
-            localStorage.setItem(STORAGE_KEYS.ACTIVE_BABY_ID, cleanEmpty.babies![0].id);
+            localStorage.setItem(wsActiveBabyKey(targetWsId), cleanEmpty.babies![0].id);
           } catch {
             // ignore
           }
+          const syncedIso = new Date().toISOString();
           setSyncStatus('synced');
-          setLastSyncedAt(new Date().toISOString());
+          setLastSyncedAt(syncedIso);
           setSyncError(null);
+          updateWorkspaceRecord(targetWsId, {
+            role: normalizedCloudMember?.role || 'admin',
+            lastSyncedAt: syncedIso,
+          });
 
           const isViewerFromCloud =
             json.member && (json.member as Partial<FamilyMember>).role === 'viewer';
@@ -1340,7 +1651,7 @@ export function useBabyStore(options?: {
         }
       }
     },
-    [persistData, persistQueue, pushSnapshotToCloud]
+    [persistData, persistQueue, pushSnapshotToCloud, updateWorkspaceRecord]
   );
 
   // Local-First startup: paint cached UI first, slim legacy bloated localStorage in idle time,
@@ -1478,7 +1789,7 @@ export function useBabyStore(options?: {
   const setActiveBabyId = useCallback((babyId: string) => {
     setActiveBabyIdState(babyId);
     try {
-      localStorage.setItem(STORAGE_KEYS.ACTIVE_BABY_ID, babyId);
+      localStorage.setItem(wsActiveBabyKey(activeWorkspaceIdRef.current), babyId);
     } catch {
       // ignore
     }
@@ -1826,22 +2137,14 @@ export function useBabyStore(options?: {
           : '';
       const params = new URLSearchParams();
       if (isValidGasUrl(gasUrl)) {
-        params.set('api', gasUrl.trim());
+        params.set('inviteUrl', gasUrl.trim());
       }
-      params.set('key', member.token);
-      params.set('memberId', member.id);
-      params.set('name', member.name);
-      params.set('role', member.role);
-      if (member.role !== 'admin') {
-        if (member.viewDaysLimit !== null) {
-          params.set('days', String(member.viewDaysLimit));
-        }
-        const memberAllowedTabs = normalizeAllowedTabs(member.allowedTabs, member.role);
-        params.set('tabs', memberAllowedTabs.join(','));
-      }
+      params.set('inviteKey', member.token);
+      params.set('inviteName', activeBaby.name || '寶寶');
+      params.set('inviteRole', getRoleDisplayLabel(member.role));
       return `${base}?${params.toString()}`;
     },
-    [gasUrl]
+    [gasUrl, activeBaby.name]
   );
 
   const enterMemberPreview = useCallback((member: FamilyMember) => {
@@ -1855,7 +2158,7 @@ export function useBabyStore(options?: {
     };
     setInviteSessionState(session);
     try {
-      localStorage.setItem(STORAGE_KEYS.INVITE_SESSION, JSON.stringify(session));
+      localStorage.setItem(wsInviteSessionKey(activeWorkspaceIdRef.current), JSON.stringify(session));
     } catch {
       // ignore
     }
@@ -1864,12 +2167,13 @@ export function useBabyStore(options?: {
   const exitInviteSession = useCallback(() => {
     setInviteSessionState(null);
     try {
+      localStorage.removeItem(wsInviteSessionKey(activeWorkspaceIdRef.current));
       localStorage.removeItem(STORAGE_KEYS.INVITE_SESSION);
     } catch {
       // ignore
     }
     if (typeof window !== 'undefined' && window.location.search) {
-      window.history.replaceState({}, '', window.location.pathname);
+      window.history.replaceState({}, document.title, window.location.pathname);
     }
   }, []);
 
@@ -1906,18 +2210,22 @@ export function useBabyStore(options?: {
   const setGasUrl = useCallback(
     (url: string) => {
       const trimmed = url.trim();
+      const wsId = activeWorkspaceIdRef.current;
       setGasUrlState(trimmed);
       gasUrlRef.current = trimmed;
-      try {
-        localStorage.setItem(STORAGE_KEYS.GAS_URL, trimmed);
-      } catch {
-        // ignore
+      updateWorkspaceRecord(wsId, { gasUrl: trimmed });
+      if (wsId === DEFAULT_WORKSPACE_ID) {
+        try {
+          localStorage.setItem(STORAGE_KEYS.GAS_URL, trimmed);
+        } catch {
+          // ignore
+        }
       }
       if (!isValidGasUrl(trimmed)) {
-        persistQueue([]);
+        persistQueue([], wsId);
         setCloudMemberState(null);
         try {
-          localStorage.removeItem(STORAGE_KEYS.CLOUD_MEMBER);
+          localStorage.removeItem(wsCloudMemberKey(wsId));
         } catch {
           // ignore
         }
@@ -1925,21 +2233,28 @@ export function useBabyStore(options?: {
         setSyncError(null);
       }
     },
-    [persistQueue]
+    [persistQueue, updateWorkspaceRecord]
   );
 
-  const setSyncKey = useCallback((key: string) => {
-    const trimmed = key.trim();
-    setSyncKeyState(trimmed);
-    syncKeyRef.current = trimmed;
-    setCloudMemberState(null);
-    try {
-      localStorage.setItem(STORAGE_KEYS.SYNC_KEY, trimmed);
-      localStorage.removeItem(STORAGE_KEYS.CLOUD_MEMBER);
-    } catch {
-      // ignore
-    }
-  }, []);
+  const setSyncKey = useCallback(
+    (key: string) => {
+      const trimmed = key.trim();
+      const wsId = activeWorkspaceIdRef.current;
+      setSyncKeyState(trimmed);
+      syncKeyRef.current = trimmed;
+      setCloudMemberState(null);
+      updateWorkspaceRecord(wsId, { accessKey: trimmed });
+      try {
+        if (wsId === DEFAULT_WORKSPACE_ID) {
+          localStorage.setItem(STORAGE_KEYS.SYNC_KEY, trimmed);
+        }
+        localStorage.removeItem(wsCloudMemberKey(wsId));
+      } catch {
+        // ignore
+      }
+    },
+    [updateWorkspaceRecord]
+  );
 
   const setGeminiApiKey = useCallback((key: string) => {
     const trimmed = key.trim();
@@ -1958,11 +2273,403 @@ export function useBabyStore(options?: {
   const applyInviteSession = useCallback((session: InviteSession) => {
     setInviteSessionState(session);
     try {
-      localStorage.setItem(STORAGE_KEYS.INVITE_SESSION, JSON.stringify(session));
+      localStorage.setItem(wsInviteSessionKey(activeWorkspaceIdRef.current), JSON.stringify(session));
     } catch {
       // ignore
     }
   }, []);
+
+  // Multi-Workspace Switching, Creation & Removal
+  const switchWorkspace = useCallback(
+    (workspaceId: string) => {
+      const target = savedWorkspacesRef.current.find((w) => w.id === workspaceId);
+      if (!target) return;
+
+      activeWorkspaceIdRef.current = target.id;
+      setActiveWorkspaceId(target.id);
+      try {
+        localStorage.setItem(STORAGE_KEYS.ACTIVE_WORKSPACE_ID, target.id);
+      } catch {
+        // ignore
+      }
+
+      pendingPushSnapshotRef.current = null;
+      mutationEpochRef.current += 1;
+
+      const nextGasUrl = (target.gasUrl || '').trim();
+      const nextKey = (target.accessKey || '').trim();
+      gasUrlRef.current = nextGasUrl;
+      syncKeyRef.current = nextKey;
+      setGasUrlState(nextGasUrl);
+      setSyncKeyState(nextKey);
+
+      const loadedPayload = loadCachedWorkspacePayload(
+        target.id,
+        nextGasUrl,
+        savedWorkspacesRef.current.map((w) => w.id)
+      );
+      const loadedQueue = safeReadJson<OfflineQueueItem[]>(wsQueueKey(target.id), []);
+      const loadedCloudMember = safeReadJson<FamilyMember | null>(
+        wsCloudMemberKey(target.id),
+        null
+      );
+      const loadedInviteSession = safeReadJson<InviteSession | null>(
+        wsInviteSessionKey(target.id),
+        null
+      );
+      let loadedBabyId = loadedPayload.babies?.[0]?.id || loadedPayload.profile.id;
+      try {
+        const storedBaby = localStorage.getItem(wsActiveBabyKey(target.id));
+        if (storedBaby && (loadedPayload.babies || [loadedPayload.profile]).some((b) => b.id === storedBaby)) {
+          loadedBabyId = storedBaby;
+        }
+      } catch {
+        // ignore
+      }
+
+      dataRef.current = loadedPayload;
+      setData(loadedPayload);
+      setOfflineQueue(loadedQueue);
+      setCloudMemberState(loadedCloudMember);
+      setInviteSessionState(loadedInviteSession);
+      setActiveBabyIdState(loadedBabyId);
+      setLastSyncedAt(target.lastSyncedAt || null);
+      setSyncError(null);
+      setSyncStatus(
+        !isValidGasUrl(nextGasUrl)
+          ? 'demo'
+          : loadedQueue.length > 0
+            ? 'offline_pending'
+            : 'synced'
+      );
+
+      onCloudPullDataRef.current?.(loadedPayload.logs, {
+        isReset: true,
+        workspaceId: target.id,
+      });
+
+      if (isValidGasUrl(nextGasUrl) && navigator.onLine) {
+        void pullFromCloud(nextGasUrl, nextKey, {
+          silent: false,
+          workspaceId: target.id,
+        });
+      }
+    },
+    [pullFromCloud]
+  );
+
+  const addAndSwitchWorkspace = useCallback(
+    async (input: {
+      label: string;
+      gasUrl: string;
+      accessKey: string;
+      role?: MemberRole;
+    }): Promise<{ ok: boolean; message: string; workspaceId?: string }> => {
+      const cleanUrl = input.gasUrl.trim();
+      const cleanKey = input.accessKey.trim();
+      const cleanLabel = input.label.trim() || '寶寶空間';
+
+      if (!isValidGasUrl(cleanUrl)) {
+        return { ok: false, message: '請輸入有效的 https:// Apps Script 網址' };
+      }
+
+      const existing = savedWorkspacesRef.current.find(
+        (w) => w.gasUrl.trim() === cleanUrl && w.accessKey.trim() === cleanKey
+      );
+      if (existing) {
+        if (cleanLabel && existing.label !== cleanLabel) {
+          updateWorkspaceRecord(existing.id, { label: cleanLabel });
+        }
+        switchWorkspace(existing.id);
+        return {
+          ok: true,
+          message: `已切換至「${cleanLabel}」空間並同步最新紀錄`,
+          workspaceId: existing.id,
+        };
+      }
+
+      const newWs: SavedWorkspace = {
+        id: `ws-${Date.now()}`,
+        label: cleanLabel,
+        gasUrl: cleanUrl,
+        accessKey: cleanKey,
+        role: input.role || 'viewer',
+        lastSyncedAt: null,
+      };
+      const nextList = [...savedWorkspacesRef.current, newWs];
+      savedWorkspacesRef.current = nextList;
+      setSavedWorkspaces(nextList);
+      try {
+        localStorage.setItem(STORAGE_KEYS.WORKSPACES, JSON.stringify(nextList));
+      } catch {
+        // ignore
+      }
+
+      switchWorkspace(newWs.id);
+      return {
+        ok: true,
+        message: `已加入並切換至「${cleanLabel}」空間！`,
+        workspaceId: newWs.id,
+      };
+    },
+    [switchWorkspace, updateWorkspaceRecord]
+  );
+
+  const removeWorkspace = useCallback(
+    (workspaceId: string) => {
+      const currList = savedWorkspacesRef.current;
+      if (currList.length <= 1) return;
+      const nextList = currList.filter((w) => w.id !== workspaceId);
+      savedWorkspacesRef.current = nextList;
+      setSavedWorkspaces(nextList);
+      try {
+        localStorage.setItem(STORAGE_KEYS.WORKSPACES, JSON.stringify(nextList));
+        localStorage.removeItem(wsDataKey(workspaceId));
+        localStorage.removeItem(wsQueueKey(workspaceId));
+        localStorage.removeItem(wsCloudMemberKey(workspaceId));
+        localStorage.removeItem(wsActiveBabyKey(workspaceId));
+        localStorage.removeItem(wsInviteSessionKey(workspaceId));
+      } catch {
+        // ignore
+      }
+      if (activeWorkspaceIdRef.current === workspaceId && nextList[0]) {
+        switchWorkspace(nextList[0].id);
+      }
+    },
+    [switchWorkspace]
+  );
+
+  const clearUrlInviteQuery = () => {
+    if (typeof window !== 'undefined' && window.location.search) {
+      window.history.replaceState({}, document.title, window.location.pathname);
+    }
+  };
+
+  const dismissPendingWorkspaceInvite = useCallback(() => {
+    setPendingWorkspaceInvite(null);
+    clearUrlInviteQuery();
+  }, []);
+
+  const acceptPendingWorkspaceInvite = useCallback(async (): Promise<{
+    ok: boolean;
+    message: string;
+  }> => {
+    const inv = pendingWorkspaceInvite;
+    setPendingWorkspaceInvite(null);
+    clearUrlInviteQuery();
+    if (!inv) return { ok: false, message: '沒有待處理的邀請連結' };
+    return addAndSwitchWorkspace({
+      label: inv.inviteName,
+      gasUrl: inv.inviteUrl,
+      accessKey: inv.inviteKey,
+      role: inv.inviteRole,
+    });
+  }, [pendingWorkspaceInvite, addAndSwitchWorkspace]);
+
+  // Independent Photo Comment APIs (available to ALL roles including viewer; never pushes full snapshot!)
+  const updateLogCommentsLocally = useCallback(
+    (logId: string, updater: (prev: PhotoComment[]) => PhotoComment[]) => {
+      const targetWsId = activeWorkspaceIdRef.current;
+      setData((curr) => {
+        const nextLogs = curr.logs.map((l) => {
+          if (l.id !== logId) return l;
+          const prevComments = Array.isArray(l.comments) ? l.comments : [];
+          return { ...l, comments: updater(prevComments) };
+        });
+        const nextPayload: SyncPayload = { ...curr, logs: nextLogs };
+        dataRef.current = nextPayload;
+        persistData(nextPayload, targetWsId);
+        return nextPayload;
+      });
+    },
+    [persistData]
+  );
+
+  const addPhotoComment = useCallback(
+    async (logId: string, text: string): Promise<{ ok: boolean; error?: string }> => {
+      const cleanText = text.trim();
+      if (!cleanText) return { ok: false, error: '請先輸入留言內容' };
+
+      const targetWsId = activeWorkspaceIdRef.current;
+      const targetUrl = gasUrlRef.current.trim();
+      const targetKey = syncKeyRef.current.trim();
+      const tempId = `cmt-local-${Date.now()}`;
+      const optimisticComment: PhotoComment = {
+        id: tempId,
+        author: effectiveCaregiver,
+        authorId: currentMemberId || 'local',
+        text: cleanText,
+        createdAt: new Date().toISOString(),
+        updatedAt: '',
+      };
+
+      if (isValidGasUrl(targetUrl) && !navigator.onLine) {
+        return { ok: false, error: '目前處於離線狀態，請恢復連線後再傳送留言' };
+      }
+
+      const prevLog = dataRef.current.logs.find((l) => l.id === logId);
+      const prevCommentsSnapshot = Array.isArray(prevLog?.comments) ? [...prevLog.comments] : [];
+
+      updateLogCommentsLocally(logId, (prev) => [...prev, optimisticComment]);
+      onLocalCommentsSavedRef.current?.([tempId], targetWsId);
+
+      if (!isValidGasUrl(targetUrl)) {
+        return { ok: true };
+      }
+
+      try {
+        const res = await fetch(targetUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({
+            key: targetKey || undefined,
+            action: 'add_comment',
+            logId,
+            text: cleanText,
+            author: effectiveCaregiver,
+          }),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const json = await res.json();
+        if (!json || json.ok === false) {
+          throw new Error(json?.error || '留言送出失敗');
+        }
+        if (activeWorkspaceIdRef.current === targetWsId && Array.isArray(json.comments)) {
+          const serverComments = json.comments as PhotoComment[];
+          updateLogCommentsLocally(logId, () => serverComments);
+          onLocalCommentsSavedRef.current?.(
+            serverComments.map((c) => c.id),
+            targetWsId
+          );
+        }
+        return { ok: true };
+      } catch (err) {
+        if (activeWorkspaceIdRef.current === targetWsId) {
+          updateLogCommentsLocally(logId, () => prevCommentsSnapshot);
+        }
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : '留言送出失敗，請確認雲端後端已更新至最新版',
+        };
+      }
+    },
+    [effectiveCaregiver, currentMemberId, updateLogCommentsLocally]
+  );
+
+  const editPhotoComment = useCallback(
+    async (
+      logId: string,
+      commentId: string,
+      text: string
+    ): Promise<{ ok: boolean; error?: string }> => {
+      const cleanText = text.trim();
+      if (!cleanText) return { ok: false, error: '留言內容不可為空' };
+
+      const targetWsId = activeWorkspaceIdRef.current;
+      const targetUrl = gasUrlRef.current.trim();
+      const targetKey = syncKeyRef.current.trim();
+
+      if (isValidGasUrl(targetUrl) && !navigator.onLine) {
+        return { ok: false, error: '目前處於離線狀態，無法編輯雲端留言' };
+      }
+
+      const prevLog = dataRef.current.logs.find((l) => l.id === logId);
+      const prevCommentsSnapshot = Array.isArray(prevLog?.comments) ? [...prevLog.comments] : [];
+      const nowIso = new Date().toISOString();
+
+      updateLogCommentsLocally(logId, (prev) =>
+        prev.map((c) => (c.id === commentId ? { ...c, text: cleanText, updatedAt: nowIso } : c))
+      );
+
+      if (!isValidGasUrl(targetUrl)) {
+        return { ok: true };
+      }
+
+      try {
+        const res = await fetch(targetUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({
+            key: targetKey || undefined,
+            action: 'edit_comment',
+            logId,
+            commentId,
+            text: cleanText,
+          }),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const json = await res.json();
+        if (!json || json.ok === false) {
+          throw new Error(json?.error || '編輯留言失敗');
+        }
+        if (activeWorkspaceIdRef.current === targetWsId && Array.isArray(json.comments)) {
+          updateLogCommentsLocally(logId, () => json.comments as PhotoComment[]);
+        }
+        return { ok: true };
+      } catch (err) {
+        if (activeWorkspaceIdRef.current === targetWsId) {
+          updateLogCommentsLocally(logId, () => prevCommentsSnapshot);
+        }
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : '編輯留言失敗',
+        };
+      }
+    },
+    [updateLogCommentsLocally]
+  );
+
+  const deletePhotoComment = useCallback(
+    async (logId: string, commentId: string): Promise<{ ok: boolean; error?: string }> => {
+      const targetWsId = activeWorkspaceIdRef.current;
+      const targetUrl = gasUrlRef.current.trim();
+      const targetKey = syncKeyRef.current.trim();
+
+      if (isValidGasUrl(targetUrl) && !navigator.onLine) {
+        return { ok: false, error: '目前處於離線狀態，無法刪除雲端留言' };
+      }
+
+      const prevLog = dataRef.current.logs.find((l) => l.id === logId);
+      const prevCommentsSnapshot = Array.isArray(prevLog?.comments) ? [...prevLog.comments] : [];
+
+      updateLogCommentsLocally(logId, (prev) => prev.filter((c) => c.id !== commentId));
+
+      if (!isValidGasUrl(targetUrl)) {
+        return { ok: true };
+      }
+
+      try {
+        const res = await fetch(targetUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({
+            key: targetKey || undefined,
+            action: 'delete_comment',
+            logId,
+            commentId,
+          }),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const json = await res.json();
+        if (!json || json.ok === false) {
+          throw new Error(json?.error || '刪除留言失敗');
+        }
+        if (activeWorkspaceIdRef.current === targetWsId && Array.isArray(json.comments)) {
+          updateLogCommentsLocally(logId, () => json.comments as PhotoComment[]);
+        }
+        return { ok: true };
+      } catch (err) {
+        if (activeWorkspaceIdRef.current === targetWsId) {
+          updateLogCommentsLocally(logId, () => prevCommentsSnapshot);
+        }
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : '刪除留言失敗',
+        };
+      }
+    },
+    [updateLogCommentsLocally]
+  );
 
   const startSleepTimer = useCallback(() => {
     if (currentRoleRef.current === 'viewer') return;
@@ -2113,10 +2820,25 @@ export function useBabyStore(options?: {
     isInviteDisabled: resolvedInvite.isDisabled,
     invitedMember: resolvedInvite.member,
     currentRole,
+    currentMemberId,
     viewDaysLimit,
     allowedTabs,
     allowedNavTabs,
     minAllowedDateKey,
+    // Multi-Workspace & Pending URL Invite
+    savedWorkspaces,
+    activeWorkspaceId,
+    activeWorkspace,
+    pendingWorkspaceInvite,
+    switchWorkspace,
+    addAndSwitchWorkspace,
+    removeWorkspace,
+    dismissPendingWorkspaceInvite,
+    acceptPendingWorkspaceInvite,
+    // Independent Photo Comments
+    addPhotoComment,
+    editPhotoComment,
+    deletePhotoComment,
     // Mutations
     setActiveBabyId,
     upsertBaby,

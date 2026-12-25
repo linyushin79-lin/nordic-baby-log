@@ -1,6 +1,8 @@
 import React from 'react';
 import { RefreshCw, Sparkles } from 'lucide-react';
 
+import { normalizeVersionTag } from '../data/appVersion';
+
 interface UpdatePromptBannerProps {
   visible: boolean;
   remoteVersion: string | null;
@@ -20,7 +22,7 @@ export const UpdatePromptBanner: React.FC<UpdatePromptBannerProps> = ({
 }) => {
   if (!visible) return null;
 
-  const versionTag = remoteVersion ? `（v${remoteVersion}）` : '';
+  const versionTag = remoteVersion ? `（${normalizeVersionTag(remoteVersion)}）` : '';
   const headline = remoteTitle
     ? `發現新版本${versionTag}：${remoteTitle}`
     : `發現新版本${versionTag}上線囉！`;

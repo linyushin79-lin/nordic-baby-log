@@ -1,6 +1,6 @@
 import React, { useEffect } from 'react';
 import { Sparkles, X } from 'lucide-react';
-import { AppReleaseInfo } from '../data/appVersion';
+import { AppReleaseInfo, normalizeVersionTag } from '../data/appVersion';
 
 interface WhatsNewModalProps {
   open: boolean;
@@ -49,7 +49,7 @@ export const WhatsNewModal: React.FC<WhatsNewModalProps> = ({
 
           <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-theme-accent/15 text-theme-accent-strong text-[11px] font-bold">
             <Sparkles className="w-3.5 h-3.5 shrink-0" />
-            <span className="font-num">已更新至 v{release.version}</span>
+            <span className="font-num">已更新至 {normalizeVersionTag(release.version)}</span>
             {release.releaseDate && (
               <span className="opacity-75 font-num">· {release.releaseDate}</span>
             )}
@@ -68,14 +68,26 @@ export const WhatsNewModal: React.FC<WhatsNewModalProps> = ({
 
         {/* Scrollable Highlights List */}
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-2.5">
-          {release.highlights.map((item, idx) => (
-            <div
-              key={idx}
-              className="rounded-2xl bg-theme-bg border border-theme-border/80 px-3.5 py-3 text-xs text-theme-text leading-relaxed"
-            >
-              {item}
-            </div>
-          ))}
+          {release.highlights.map((item, idx) => {
+            const colonIdx = item.indexOf('：');
+            return (
+              <div
+                key={idx}
+                className="rounded-2xl bg-theme-bg border border-theme-border/80 px-3.5 py-3 text-xs text-theme-muted leading-relaxed"
+              >
+                {colonIdx > 0 ? (
+                  <>
+                    <strong className="font-bold text-theme-text">
+                      {item.slice(0, colonIdx)}：
+                    </strong>
+                    {item.slice(colonIdx + 1)}
+                  </>
+                ) : (
+                  <span className="text-theme-text">{item}</span>
+                )}
+              </div>
+            );
+          })}
         </div>
 
         {/* Bottom Primary CTA */}

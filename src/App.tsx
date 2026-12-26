@@ -718,6 +718,7 @@ export default function App() {
               growth={store.activeBabyGrowth}
               vaccines={store.activeBabyVaccines}
               vaccineChecklist={store.activeBabyVaccineChecklist}
+              customSchedules={store.activeBabyCustomSchedules}
               medical={store.activeBabyMedical}
               isDark={isDark}
               activeTheme={activeTheme}
@@ -734,13 +735,53 @@ export default function App() {
                 store.updateVaccine(vac);
               }}
               onUpdateVaccineChecklist={(milestoneId, entry) => {
+                const prevEntry = store.activeBabyVaccineChecklist[milestoneId];
                 store.updateVaccineChecklist(milestoneId, entry);
-                showToast(
-                  entry.completed
-                    ? store.isCloudMode
+                if (entry.completed) {
+                  showToast(
+                    store.isCloudMode
                       ? '已完成健兒門診／疫苗打卡並同步雲端'
                       : '已完成健兒門診／疫苗打卡'
-                    : '已取消該項打卡紀錄'
+                  );
+                } else if (prevEntry?.completed) {
+                  showToast('已取消該項打卡紀錄');
+                } else if (entry.scheduledDate || entry.scheduledNote) {
+                  showToast(
+                    store.isCloudMode
+                      ? '已更新預約日期與備註並同步雲端'
+                      : '已更新預約日期與備註'
+                  );
+                } else {
+                  showToast('已回復系統建議日期');
+                }
+              }}
+              onUpsertCustomSchedule={(item) => {
+                const exists = store.activeBabyCustomSchedules.some((c) => c.id === item.id);
+                store.upsertCustomWellBabyItem(item);
+                if (item.completed) {
+                  showToast(
+                    store.isCloudMode
+                      ? '已完成自訂排程打卡並同步雲端'
+                      : '已完成自訂排程打卡'
+                  );
+                } else {
+                  showToast(
+                    exists
+                      ? store.isCloudMode
+                        ? '已更新門診／疫苗排程並同步雲端'
+                        : '已更新門診／疫苗排程'
+                      : store.isCloudMode
+                        ? '已新增門診／疫苗排程並同步雲端'
+                        : '已新增門診／疫苗排程'
+                  );
+                }
+              }}
+              onDeleteCustomSchedule={(id) => {
+                store.deleteCustomWellBabyItem(id);
+                showToast(
+                  store.isCloudMode
+                    ? '已刪除自訂門診／疫苗並同步雲端'
+                    : '已刪除自訂門診／疫苗'
                 );
               }}
               onCalendarDownloaded={(title) => {

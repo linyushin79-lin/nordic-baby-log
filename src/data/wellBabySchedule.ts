@@ -1,4 +1,9 @@
-import { VaccineChecklistEntry, VaccineChecklistMap } from '../types/baby';
+import {
+  CustomWellBabyCategory,
+  CustomWellBabyItem,
+  VaccineChecklistEntry,
+  VaccineChecklistMap,
+} from '../types/baby';
 import { pad2, toLocalDateKey } from '../utils/formatters';
 
 export const DEFAULT_FALLBACK_BIRTH_DATE = '2026-11-24';
@@ -16,15 +21,88 @@ export interface WellBabyMilestoneDef {
   extraNote?: string;
 }
 
+export const CUSTOM_WELL_BABY_CATEGORIES: Array<{
+  id: CustomWellBabyCategory;
+  label: string;
+  quickExamples: string[];
+}> = [
+  {
+    id: 'self_paid_vaccine',
+    label: '自費疫苗',
+    quickExamples: [
+      '輪狀病毒口服疫苗',
+      '腸病毒 71 型疫苗',
+      'B 型腦膜炎雙球菌疫苗',
+      '呼吸道融合病毒單株抗體',
+    ],
+  },
+  {
+    id: 'clinic_followup',
+    label: '門診/追蹤',
+    quickExamples: [
+      '新生兒黃疸追蹤',
+      '小兒科回診',
+      '兒童牙科塗氟',
+      '滿月體重追蹤',
+    ],
+  },
+  {
+    id: 'other_checkup',
+    label: '其他檢查',
+    quickExamples: [
+      '新生兒自費超音波',
+      '聽力／視力複檢',
+      '髖關節篩檢',
+      '兒童發展評估',
+    ],
+  },
+];
+
+export function getCustomCategoryLabel(category: CustomWellBabyCategory): string {
+  return (
+    CUSTOM_WELL_BABY_CATEGORIES.find((c) => c.id === category)?.label || '其他檢查'
+  );
+}
+
 export type ScheduleItemStatus = 'completed' | 'overdue' | 'due_soon' | 'upcoming';
 
-export interface ComputedWellBabyItem extends WellBabyMilestoneDef {
+export interface ComputedPublicWellBabyItem extends WellBabyMilestoneDef {
+  isCustom: false;
   recommendedDate: string; // YYYY-MM-DD
   recommendedDateSlash: string; // YYYY/MM/DD
-  diffDays: number; // recommended - today (positive = future, 0 = today, negative = past)
+  scheduledDate?: string; // YYYY-MM-DD (manual appointment date)
+  scheduledDateSlash?: string; // YYYY/MM/DD
+  scheduledNote?: string;
+  effectiveDate: string; // scheduledDate || recommendedDate
+  effectiveDateSlash: string; // YYYY/MM/DD
+  hasCustomScheduledDate: boolean;
+  diffDays: number; // effectiveDate - today (positive = future, 0 = today, negative = past)
   status: ScheduleItemStatus;
   checkEntry?: VaccineChecklistEntry;
 }
+
+export interface ComputedCustomWellBabyItem {
+  isCustom: true;
+  id: string;
+  shortTitle: string;
+  customCategory: CustomWellBabyCategory;
+  categoryLabel: string;
+  scheduledDate: string; // YYYY-MM-DD
+  scheduledDateSlash: string; // YYYY/MM/DD
+  effectiveDate: string; // YYYY-MM-DD
+  effectiveDateSlash: string; // YYYY/MM/DD
+  hasCustomScheduledDate: true;
+  note?: string;
+  completedDate?: string;
+  completedNote?: string;
+  diffDays: number;
+  status: ScheduleItemStatus;
+  customItem: CustomWellBabyItem;
+}
+
+export type ComputedWellBabyItem =
+  | ComputedPublicWellBabyItem
+  | ComputedCustomWellBabyItem;
 
 /**
  * Taiwan MOHW (國健署兒童預防保健 7 次健兒門診 + 疾管署公費常規疫苗接種) official schedule.
@@ -133,14 +211,17 @@ export const TAIWAN_WELL_BABY_MILESTONES: WellBabyMilestoneDef[] = [
   },
 ];
 
+function isValidYmd(raw?: string): raw is string {
+  return typeof raw === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.trim());
+}
+
 /**
  * Adds exact calendar months to a YYYY-MM-DD date string, clamping day to the target month's last day.
  */
 export function addMonthsToYmd(birthDateYmd: string, monthsOffset: number): string {
-  const safeBase =
-    /^\d{4}-\d{2}-\d{2}$/.test((birthDateYmd || '').trim())
-      ? birthDateYmd.trim()
-      : DEFAULT_FALLBACK_BIRTH_DATE;
+  const safeBase = isValidYmd(birthDateYmd)
+    ? birthDateYmd.trim()
+    : DEFAULT_FALLBACK_BIRTH_DATE;
 
   const [yStr, mStr, dStr] = safeBase.split('-');
   const y = Number(yStr);
@@ -164,46 +245,98 @@ function diffCalendarDays(fromYmd: string, toYmd: string): number {
   return Math.round((toUtc - fromUtc) / 86_400_000);
 }
 
+function resolveStatus(completed: boolean, diffDays: number): ScheduleItemStatus {
+  if (completed) return 'completed';
+  if (diffDays < 0) return 'overdue';
+  if (diffDays <= 14) return 'due_soon';
+  return 'upcoming';
+}
+
 export function computeWellBabySchedule(
   birthDateYmd: string,
   checklist: VaccineChecklistMap = {},
+  customItems: CustomWellBabyItem[] = [],
   today = new Date()
 ): {
   effectiveBirthDate: string;
   items: ComputedWellBabyItem[];
   nextUpcoming: ComputedWellBabyItem | null;
   completedCount: number;
+  customCount: number;
 } {
-  const effectiveBirthDate = /^\d{4}-\d{2}-\d{2}$/.test((birthDateYmd || '').trim())
+  const effectiveBirthDate = isValidYmd(birthDateYmd)
     ? birthDateYmd.trim()
     : DEFAULT_FALLBACK_BIRTH_DATE;
   const todayYmd = toLocalDateKey(today);
 
-  const items: ComputedWellBabyItem[] = TAIWAN_WELL_BABY_MILESTONES.map((def) => {
+  const publicItems: ComputedPublicWellBabyItem[] = TAIWAN_WELL_BABY_MILESTONES.map((def) => {
     const recommendedDate = addMonthsToYmd(effectiveBirthDate, def.monthsOffset);
     const recommendedDateSlash = recommendedDate.replace(/-/g, '/');
-    const diffDays = diffCalendarDays(todayYmd, recommendedDate);
     const checkEntry = checklist[def.id];
-
-    let status: ScheduleItemStatus;
-    if (checkEntry?.completed) {
-      status = 'completed';
-    } else if (diffDays < 0) {
-      status = 'overdue';
-    } else if (diffDays <= 14) {
-      status = 'due_soon';
-    } else {
-      status = 'upcoming';
-    }
+    const scheduledDate = isValidYmd(checkEntry?.scheduledDate)
+      ? checkEntry!.scheduledDate!.trim()
+      : undefined;
+    const scheduledDateSlash = scheduledDate ? scheduledDate.replace(/-/g, '/') : undefined;
+    const effectiveDate = scheduledDate || recommendedDate;
+    const effectiveDateSlash = effectiveDate.replace(/-/g, '/');
+    const diffDays = diffCalendarDays(todayYmd, effectiveDate);
+    const status = resolveStatus(Boolean(checkEntry?.completed), diffDays);
 
     return {
       ...def,
+      isCustom: false,
       recommendedDate,
       recommendedDateSlash,
+      scheduledDate,
+      scheduledDateSlash,
+      scheduledNote: checkEntry?.scheduledNote?.trim() || undefined,
+      effectiveDate,
+      effectiveDateSlash,
+      hasCustomScheduledDate: Boolean(scheduledDate),
       diffDays,
       status,
       checkEntry,
     };
+  });
+
+  const computedCustomItems: ComputedCustomWellBabyItem[] = (customItems || [])
+    .filter((c) => Boolean(c && c.id && c.title))
+    .map((customItem) => {
+      const safeDate = isValidYmd(customItem.scheduledDate)
+        ? customItem.scheduledDate.trim()
+        : todayYmd;
+      const safeDateSlash = safeDate.replace(/-/g, '/');
+      const diffDays = diffCalendarDays(todayYmd, safeDate);
+      const status = resolveStatus(Boolean(customItem.completed), diffDays);
+      return {
+        isCustom: true,
+        id: customItem.id,
+        shortTitle: customItem.title.trim(),
+        customCategory: customItem.category || 'clinic_followup',
+        categoryLabel: getCustomCategoryLabel(customItem.category || 'clinic_followup'),
+        scheduledDate: safeDate,
+        scheduledDateSlash: safeDateSlash,
+        effectiveDate: safeDate,
+        effectiveDateSlash: safeDateSlash,
+        hasCustomScheduledDate: true,
+        note: customItem.note?.trim() || undefined,
+        completedDate: customItem.completedDate,
+        completedNote: customItem.completedNote?.trim() || undefined,
+        diffDays,
+        status,
+        customItem,
+      };
+    });
+
+  // Unified chronological sort across both public milestones and custom schedules
+  const items: ComputedWellBabyItem[] = [...publicItems, ...computedCustomItems].sort((a, b) => {
+    const dateDiff = a.effectiveDate.localeCompare(b.effectiveDate);
+    if (dateDiff !== 0) return dateDiff;
+    if (!a.isCustom && !b.isCustom) return a.order - b.order;
+    if (a.isCustom && b.isCustom) {
+      return (a.customItem.createdAt || '').localeCompare(b.customItem.createdAt || '');
+    }
+    return a.isCustom ? 1 : -1;
   });
 
   const completedCount = items.filter((item) => item.status === 'completed').length;
@@ -214,6 +347,7 @@ export function computeWellBabySchedule(
     items,
     nextUpcoming,
     completedCount,
+    customCount: computedCustomItems.length,
   };
 }
 
@@ -227,23 +361,44 @@ function escapeIcsText(raw: string): string {
 
 /**
  * Generates and downloads a standard RFC 5545 .ics calendar file compatible with iPhone Calendar.
- * Defaults to 09:00–10:00 local time on the recommended date with an on-time 09:00 alarm.
+ * Prioritizes manual `scheduledDate` when present; otherwise uses system `recommendedDate`.
+ * Defaults to 09:00–10:00 local time with on-time 09:00 and 1-day-prior alarms.
  */
 export function downloadWellBabyIcs(babyName: string, item: ComputedWellBabyItem): void {
-  const ymdCompact = item.recommendedDate.replace(/-/g, '');
+  const targetDate = item.scheduledDate || item.effectiveDate;
+  const ymdCompact = targetDate.replace(/-/g, '');
   const now = new Date();
   const dtStamp =
     `${now.getUTCFullYear()}${pad2(now.getUTCMonth() + 1)}${pad2(now.getUTCDate())}` +
     `T${pad2(now.getUTCHours())}${pad2(now.getUTCMinutes())}${pad2(now.getUTCSeconds())}Z`;
 
-  const title = `寶寶健兒門診＆疫苗接種｜${babyName} ${item.shortTitle}（${item.ageLabel}）`;
-  const descLines = [
-    `寶寶：${babyName}`,
-    `階段：${item.shortTitle}（${item.ageLabel}${item.subsidyWindow ? `，${item.subsidyWindow}` : ''}）`,
-    `${item.primaryLabel}：${item.primaryItems}`,
-    ...(item.extraNote ? [`提醒備註：${item.extraNote}`] : []),
-    `請記得攜帶：兒童健康手冊（寶寶手冊）、健保卡。`,
-  ];
+  let title: string;
+  let descLines: string[];
+
+  if (item.isCustom) {
+    title = `寶寶${item.categoryLabel}｜${babyName} ${item.shortTitle}`;
+    descLines = [
+      `寶寶：${babyName}`,
+      `類別：${item.categoryLabel}`,
+      `項目：${item.shortTitle}`,
+      `預約日期：${item.scheduledDateSlash}`,
+      ...(item.note ? [`備註：${item.note}`] : []),
+      `請記得攜帶：兒童健康手冊（寶寶手冊）、健保卡。`,
+    ];
+  } else {
+    title = `寶寶健兒門診＆疫苗接種｜${babyName} ${item.shortTitle}（${item.ageLabel}）`;
+    descLines = [
+      `寶寶：${babyName}`,
+      `階段：${item.shortTitle}（${item.ageLabel}${item.subsidyWindow ? `，${item.subsidyWindow}` : ''}）`,
+      ...(item.scheduledDateSlash
+        ? [`實際預約日期：${item.scheduledDateSlash}（系統建議：${item.recommendedDateSlash}）`]
+        : [`建議日期：${item.recommendedDateSlash}`]),
+      `${item.primaryLabel}：${item.primaryItems}`,
+      ...(item.scheduledNote ? [`看診備註：${item.scheduledNote}`] : []),
+      ...(item.extraNote ? [`提醒備註：${item.extraNote}`] : []),
+      `請記得攜帶：兒童健康手冊（寶寶手冊）、健保卡。`,
+    ];
+  }
 
   const icsLines = [
     'BEGIN:VCALENDAR',
@@ -276,7 +431,7 @@ export function downloadWellBabyIcs(babyName: string, item: ComputedWellBabyItem
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
-  link.download = `${babyName}_${item.shortTitle}_${item.recommendedDate}.ics`;
+  link.download = `${babyName}_${item.shortTitle}_${targetDate}.ics`;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);

@@ -33,6 +33,7 @@ import {
 import {
   BabyGender,
   BabyProfile,
+  CustomWellBabyItem,
   GrowthRecord,
   MedicalRecord,
   VaccineChecklistEntry,
@@ -52,6 +53,7 @@ interface GrowthHealthTabProps {
   growth: GrowthRecord[];
   vaccines: VaccineRecord[];
   vaccineChecklist: VaccineChecklistMap;
+  customSchedules: CustomWellBabyItem[];
   medical: MedicalRecord[];
   isDark: boolean;
   activeTheme: ThemePalette;
@@ -60,6 +62,8 @@ interface GrowthHealthTabProps {
   onDeleteGrowth: (id: string) => void;
   onUpdateVaccine: (vaccine: VaccineRecord) => void;
   onUpdateVaccineChecklist: (milestoneId: string, entry: VaccineChecklistEntry) => void;
+  onUpsertCustomSchedule: (item: CustomWellBabyItem) => void;
+  onDeleteCustomSchedule: (id: string) => void;
   onCalendarDownloaded?: (itemTitle: string) => void;
   onScheduleEditingChange?: (isEditing: boolean) => void;
   onUpsertMedical: (record: MedicalRecord, syncedGrowth?: GrowthRecord) => void;
@@ -97,6 +101,7 @@ export const GrowthHealthTab: React.FC<GrowthHealthTabProps> = ({
   growth,
   vaccines,
   vaccineChecklist,
+  customSchedules,
   medical,
   isDark,
   activeTheme,
@@ -105,6 +110,8 @@ export const GrowthHealthTab: React.FC<GrowthHealthTabProps> = ({
   onDeleteGrowth,
   onUpdateVaccine,
   onUpdateVaccineChecklist,
+  onUpsertCustomSchedule,
+  onDeleteCustomSchedule,
   onCalendarDownloaded,
   onScheduleEditingChange,
   onUpsertMedical,
@@ -761,13 +768,16 @@ export const GrowthHealthTab: React.FC<GrowthHealthTabProps> = ({
         )}
       </section>
 
-      {/* Section 2: Taiwan MOHW 7 Free Well-Baby Checkups & Public Vaccine Auto-Schedule */}
+      {/* Section 2: Taiwan MOHW 7 Free Well-Baby Checkups, Public Vaccines & Custom Schedules */}
       <WellBabyScheduleCard
         profile={profile}
         caregiver={caregiver}
         checklist={vaccineChecklist}
+        customSchedules={customSchedules}
         isViewer={isViewer}
         onSaveCheckIn={onUpdateVaccineChecklist}
+        onUpsertCustomSchedule={onUpsertCustomSchedule}
+        onDeleteCustomSchedule={onDeleteCustomSchedule}
         onCalendarDownloaded={onCalendarDownloaded}
         onEditingChange={onScheduleEditingChange}
       />

@@ -6,6 +6,7 @@ import {
   ActiveSleepSession,
   AllowedTabCode,
   BabyProfile,
+  CustomWellBabyItem,
   DailyLogItem,
   FamilyMember,
   GrowthRecord,
@@ -2019,6 +2020,73 @@ export function useBabyStore(options?: {
     [commitMutation, activeBaby.id, effectiveCaregiver]
   );
 
+  const upsertCustomWellBabyItem = useCallback(
+    (item: CustomWellBabyItem) => {
+      const targetBabyId = activeBaby.id;
+      const nowIso = new Date().toISOString();
+      const stamped: CustomWellBabyItem = {
+        ...item,
+        createdBy: item.createdBy || effectiveCaregiver,
+        createdAt: item.createdAt || nowIso,
+        updatedBy: item.updatedBy || effectiveCaregiver,
+        updatedAt: nowIso,
+      };
+      commitMutation((prev) => {
+        const list = prev.babies || [prev.profile];
+        const nextBabies = list.map((b) => {
+          if (b.id !== targetBabyId) return b;
+          const existingList =
+            b.customWellBabySchedules || prev.customWellBabySchedules?.[targetBabyId] || [];
+          const exists = existingList.some((entry) => entry.id === stamped.id);
+          const nextList = exists
+            ? existingList.map((entry) => (entry.id === stamped.id ? stamped : entry))
+            : [...existingList, stamped];
+          return { ...b, customWellBabySchedules: nextList };
+        });
+        const mergedTargetList =
+          nextBabies.find((b) => b.id === targetBabyId)?.customWellBabySchedules || [stamped];
+        return {
+          ...prev,
+          profile: nextBabies[0],
+          babies: nextBabies,
+          customWellBabySchedules: {
+            ...(prev.customWellBabySchedules || {}),
+            [targetBabyId]: mergedTargetList,
+          },
+        };
+      });
+    },
+    [commitMutation, activeBaby.id, effectiveCaregiver]
+  );
+
+  const deleteCustomWellBabyItem = useCallback(
+    (itemId: string) => {
+      const targetBabyId = activeBaby.id;
+      commitMutation((prev) => {
+        const list = prev.babies || [prev.profile];
+        const nextBabies = list.map((b) => {
+          if (b.id !== targetBabyId) return b;
+          const existingList =
+            b.customWellBabySchedules || prev.customWellBabySchedules?.[targetBabyId] || [];
+          const nextList = existingList.filter((entry) => entry.id !== itemId);
+          return { ...b, customWellBabySchedules: nextList };
+        });
+        const mergedTargetList =
+          nextBabies.find((b) => b.id === targetBabyId)?.customWellBabySchedules || [];
+        return {
+          ...prev,
+          profile: nextBabies[0],
+          babies: nextBabies,
+          customWellBabySchedules: {
+            ...(prev.customWellBabySchedules || {}),
+            [targetBabyId]: mergedTargetList,
+          },
+        };
+      });
+    },
+    [commitMutation, activeBaby.id]
+  );
+
   const upsertMedical = useCallback(
     (record: MedicalRecord, syncedGrowth?: GrowthRecord) => {
       const tagged: MedicalRecord = { ...record, babyId: record.babyId || activeBaby.id };
@@ -2791,6 +2859,14 @@ export function useBabyStore(options?: {
     [data.vaccineChecklists, activeBaby.id, activeBaby.vaccineChecklists]
   );
 
+  const activeBabyCustomSchedules: CustomWellBabyItem[] = useMemo(() => {
+    const fromBaby = activeBaby.customWellBabySchedules;
+    const fromRoot = data.customWellBabySchedules?.[activeBaby.id];
+    if (Array.isArray(fromBaby)) return fromBaby;
+    if (Array.isArray(fromRoot)) return fromRoot;
+    return [];
+  }, [activeBaby.customWellBabySchedules, data.customWellBabySchedules, activeBaby.id]);
+
   return {
     data,
     babies,
@@ -2801,6 +2877,7 @@ export function useBabyStore(options?: {
     activeBabyGrowth,
     activeBabyVaccines,
     activeBabyVaccineChecklist,
+    activeBabyCustomSchedules,
     activeBabyMedical,
     activeHandover,
     gasUrl,
@@ -2852,6 +2929,8 @@ export function useBabyStore(options?: {
     deleteGrowth,
     updateVaccine,
     updateVaccineChecklist,
+    upsertCustomWellBabyItem,
+    deleteCustomWellBabyItem,
     upsertMedical,
     deleteMedical,
     upsertMember,

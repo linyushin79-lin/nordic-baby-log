@@ -243,12 +243,34 @@ export interface VaccineRecord {
 export interface VaccineChecklistEntry {
   completed: boolean;
   completedDate?: string; // YYYY-MM-DD
+  scheduledDate?: string; // YYYY-MM-DD (manual appointment date override)
+  scheduledNote?: string; // Appointment note (hospital, clinic room, doctor, etc.)
   note?: string;
   updatedBy?: string;
   updatedAt?: string;
 }
 
 export type VaccineChecklistMap = Record<string, VaccineChecklistEntry>;
+
+export type CustomWellBabyCategory =
+  | 'self_paid_vaccine'
+  | 'clinic_followup'
+  | 'other_checkup';
+
+export interface CustomWellBabyItem {
+  id: string;
+  category: CustomWellBabyCategory;
+  title: string;
+  scheduledDate: string; // YYYY-MM-DD
+  note?: string;
+  completed: boolean;
+  completedDate?: string; // YYYY-MM-DD
+  completedNote?: string;
+  createdBy?: string;
+  createdAt?: string;
+  updatedBy?: string;
+  updatedAt?: string;
+}
 
 export interface MedicalRecord {
   id: string;
@@ -295,6 +317,7 @@ export interface BabyProfile {
   tempReminder?: TempReminderConfig;
   dailyMilkTargetMl: number;
   vaccineChecklists?: VaccineChecklistMap;
+  customWellBabySchedules?: CustomWellBabyItem[];
 }
 
 export interface HandoverNoteEntry {
@@ -317,6 +340,7 @@ export interface SyncPayload {
   vaccines: VaccineRecord[]; // Primary baby fallback
   vaccinesByBaby?: Record<string, VaccineRecord[]>;
   vaccineChecklists?: Record<string, VaccineChecklistMap>;
+  customWellBabySchedules?: Record<string, CustomWellBabyItem[]>;
   medical: MedicalRecord[];
   updatedAt: string;
   isDemoData?: boolean; // Marks local Demo Mode dataset

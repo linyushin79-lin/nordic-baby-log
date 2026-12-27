@@ -1,17 +1,25 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   BookOpen,
   Camera,
+  Check,
   ChevronDown,
+  Eye,
+  EyeOff,
   Images,
   LayoutGrid,
   PencilLine,
+  RotateCcw,
   Save,
   Search,
+  Settings,
   Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
+import { useSwipeToDismiss } from '../hooks/useSwipeToDismiss';
 import { BabyProfile, DailyLogItem, MemberRole } from '../types/baby';
 import { calculateDaysOldAtDate, toLocalDateKey } from '../utils/formatters';
 import { handleDriveImageError } from '../utils/imageCompress';
@@ -61,13 +69,71 @@ interface BabyAlbumTabProps {
   onEditingChange?: (isEditing: boolean) => void;
 }
 
-const FILTER_OPTIONS: Array<{ key: AlbumFilterKey; label: string }> = [
-  { key: 'all', label: '全部照片' },
-  { key: 'photo_only', label: '僅看隨手拍' },
-  { key: 'daily_log', label: '日常紀錄照' },
-  { key: 'mom', label: '媽媽拍的' },
-  { key: 'dad', label: '爸爸拍的' },
+const FILTER_LABEL_MAP: Record<AlbumFilterKey, string> = {
+  photo_only: '僅看隨手拍',
+  daily_log: '日常紀錄照',
+  mom: '媽媽拍的',
+  dad: '爸爸拍的',
+  all: '全部照片',
+};
+
+const DEFAULT_FILTER_ORDER: AlbumFilterKey[] = [
+  'photo_only',
+  'daily_log',
+  'mom',
+  'dad',
+  'all',
 ];
+const DEFAULT_ALBUM_FILTER: AlbumFilterKey = 'photo_only';
+const ALBUM_FILTER_PREFS_STORAGE_KEY = 'nordic_baby_album_filter_prefs_v1';
+
+interface AlbumFilterPrefs {
+  order: AlbumFilterKey[];
+  defaultFilter: AlbumFilterKey;
+}
+
+function isValidFilterKey(val: unknown): val is AlbumFilterKey {
+  return (
+    val === 'photo_only' ||
+    val === 'daily_log' ||
+    val === 'mom' ||
+    val === 'dad' ||
+    val === 'all'
+  );
+}
+
+function loadAlbumFilterPrefs(): AlbumFilterPrefs {
+  try {
+    const raw = window.localStorage.getItem(ALBUM_FILTER_PREFS_STORAGE_KEY);
+    if (!raw) {
+      return { order: [...DEFAULT_FILTER_ORDER], defaultFilter: DEFAULT_ALBUM_FILTER };
+    }
+    const parsed = JSON.parse(raw) as Partial<AlbumFilterPrefs>;
+    const rawOrder = Array.isArray(parsed.order) ? parsed.order.filter(isValidFilterKey) : [];
+    const deduped = Array.from(new Set<AlbumFilterKey>(rawOrder));
+    for (const key of DEFAULT_FILTER_ORDER) {
+      if (!deduped.includes(key)) deduped.push(key);
+    }
+    const defaultFilter = isValidFilterKey(parsed.defaultFilter)
+      ? parsed.defaultFilter
+      : DEFAULT_ALBUM_FILTER;
+    return { order: deduped, defaultFilter };
+  } catch {
+    return { order: [...DEFAULT_FILTER_ORDER], defaultFilter: DEFAULT_ALBUM_FILTER };
+  }
+}
+
+function saveAlbumFilterPrefs(prefs: AlbumFilterPrefs): void {
+  try {
+    window.localStorage.setItem(ALBUM_FILTER_PREFS_STORAGE_KEY, JSON.stringify(prefs));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function isSensitiveDiaperPhoto(entry: PhotoEntry): boolean {
+  return entry.log.type === 'diaper';
+}
 
 const caregiverBadgeClass = (name: string): string => {
   if (name.includes('爸')) {
@@ -100,8 +166,15 @@ export const BabyAlbumTab: React.FC<BabyAlbumTabProps> = ({
   onDeleteComment,
   onEditingChange,
 }) => {
+  const [filterPrefs, setFilterPrefs] = useState<AlbumFilterPrefs>(() =>
+    loadAlbumFilterPrefs()
+  );
   const [viewMode, setViewMode] = useState<AlbumViewMode>('story');
-  const [activeFilter, setActiveFilter] = useState<AlbumFilterKey>('all');
+  const [activeFilter, setActiveFilter] = useState<AlbumFilterKey>(
+    () => loadAlbumFilterPrefs().defaultFilter
+  );
+  const [showFilterSettings, setShowFilterSettings] = useState(false);
+  const [revealedSensitiveIds, setRevealedSensitiveIds] = useState<Record<string, boolean>>({});
   const [startMonth, setStartMonth] = useState<string>('');
   const [endMonth, setEndMonth] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState('');
@@ -118,6 +191,57 @@ export const BabyAlbumTab: React.FC<BabyAlbumTabProps> = ({
   const inlineTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
 
+  const filterSettingsSwipe = useSwipeToDismiss({
+    open: showFilterSettings,
+    onClose: () => setShowFilterSettings(false),
+  });
+
+  const orderedFilterOptions = useMemo(
+    () =>
+      filterPrefs.order.map((key) => ({
+        key,
+        label: FILTER_LABEL_MAP[key],
+      })),
+    [filterPrefs.order]
+  );
+
+  const updateFilterPrefs = useCallback((next: AlbumFilterPrefs) => {
+    setFilterPrefs(next);
+    saveAlbumFilterPrefs(next);
+  }, []);
+
+  const handleMoveFilter = (index: number, delta: -1 | 1) => {
+    const nextIdx = index + delta;
+    if (nextIdx < 0 || nextIdx >= filterPrefs.order.length) return;
+    const nextOrder = [...filterPrefs.order];
+    const [moved] = nextOrder.splice(index, 1);
+    nextOrder.splice(nextIdx, 0, moved);
+    updateFilterPrefs({ ...filterPrefs, order: nextOrder });
+  };
+
+  const handleSetDefaultFilter = (key: AlbumFilterKey) => {
+    updateFilterPrefs({ ...filterPrefs, defaultFilter: key });
+    setActiveFilter(key);
+    setLightboxIndex(null);
+  };
+
+  const handleResetFilterPrefs = () => {
+    const reset: AlbumFilterPrefs = {
+      order: [...DEFAULT_FILTER_ORDER],
+      defaultFilter: DEFAULT_ALBUM_FILTER,
+    };
+    updateFilterPrefs(reset);
+    setActiveFilter(DEFAULT_ALBUM_FILTER);
+    setLightboxIndex(null);
+  };
+
+  const toggleRevealSensitive = (id: string) => {
+    setRevealedSensitiveIds((prev) => ({
+      ...prev,
+      [id]: !prev[id],
+    }));
+  };
+
   // Pause background polling whenever any editor, delete modal, or Comments drawer is open
   useEffect(() => {
     const anyEditing =
@@ -125,7 +249,8 @@ export const BabyAlbumTab: React.FC<BabyAlbumTabProps> = ({
       lightboxEditing ||
       commentsPhotoId !== null ||
       editingPhotoEntry !== null ||
-      pendingDeleteEntry !== null;
+      pendingDeleteEntry !== null ||
+      showFilterSettings;
     onEditingChange?.(anyEditing);
     return () => {
       if (anyEditing) onEditingChange?.(false);
@@ -136,6 +261,7 @@ export const BabyAlbumTab: React.FC<BabyAlbumTabProps> = ({
     commentsPhotoId,
     editingPhotoEntry,
     pendingDeleteEntry,
+    showFilterSettings,
     onEditingChange,
   ]);
 
@@ -148,6 +274,7 @@ export const BabyAlbumTab: React.FC<BabyAlbumTabProps> = ({
     setCommentsPhotoId(null);
     setEditingPhotoEntry(null);
     setPendingDeleteEntry(null);
+    setRevealedSensitiveIds({});
   }, [profile.id, workspaceId]);
 
   // Reset progressive render count whenever month range, category filter, or search changes
@@ -155,7 +282,11 @@ export const BabyAlbumTab: React.FC<BabyAlbumTabProps> = ({
     setVisibleCount(ALBUM_PAGE_SIZE);
   }, [startMonth, endMonth, activeFilter, searchQuery]);
 
-  const allPhotos = useMemo(() => extractPhotoEntries(logs), [logs]);
+  // Privacy guard: automatically hide diaper/poop photos for viewer relatives
+  const allPhotos = useMemo(() => {
+    const extracted = extractPhotoEntries(logs);
+    return isViewer ? extracted.filter((entry) => !isSensitiveDiaperPhoto(entry)) : extracted;
+  }, [logs, isViewer]);
 
   // Build continuous YYYY-MM options spanning birth month / earliest photo through current month / latest photo
   const availableMonthOptions = useMemo(() => {
@@ -596,28 +727,39 @@ export const BabyAlbumTab: React.FC<BabyAlbumTabProps> = ({
           )}
         </div>
 
-        {/* Horizontal Scrollable Filter Capsules */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-          {FILTER_OPTIONS.map((opt) => {
-            const isActive = activeFilter === opt.key;
-            return (
-              <button
-                key={opt.key}
-                type="button"
-                onClick={() => {
-                  setActiveFilter(opt.key);
-                  setLightboxIndex(null);
-                }}
-                className={`shrink-0 min-h-[34px] px-3 rounded-full text-xs font-semibold border transition-colors whitespace-nowrap ${
-                  isActive
-                    ? 'bg-theme-accent text-white border-transparent'
-                    : 'bg-theme-bg text-theme-muted border-theme-border hover:text-theme-text'
-                }`}
-              >
-                {opt.label}
-              </button>
-            );
-          })}
+        {/* Horizontal Scrollable Filter Capsules + ⚙️ Custom Order Trigger */}
+        <div className="flex items-center gap-1.5">
+          <div className="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto pb-0.5 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            {orderedFilterOptions.map((opt) => {
+              const isActive = activeFilter === opt.key;
+              return (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => {
+                    setActiveFilter(opt.key);
+                    setLightboxIndex(null);
+                  }}
+                  className={`shrink-0 min-h-[34px] px-3 rounded-full text-xs font-semibold border transition-colors whitespace-nowrap ${
+                    isActive
+                      ? 'bg-theme-accent text-white border-transparent'
+                      : 'bg-theme-bg text-theme-muted border-theme-border hover:text-theme-text'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowFilterSettings(true)}
+            aria-label="自訂相簿分類排序與預設項目"
+            title="自訂相簿分類排序"
+            className="shrink-0 w-[34px] h-[34px] rounded-full bg-theme-bg border border-theme-border text-theme-muted hover:text-theme-accent-strong hover:border-theme-accent/50 flex items-center justify-center active:scale-95 transition-all"
+          >
+            <Settings className="w-3.5 h-3.5" />
+          </button>
         </div>
       </section>
 
@@ -730,23 +872,75 @@ export const BabyAlbumTab: React.FC<BabyAlbumTabProps> = ({
 
                       {/* Warm Polaroid Photo Card */}
                       <div className="rounded-2xl bg-[#FFFDF9] dark:bg-[#232A26] border border-[#EAE2D6] dark:border-[#343F39] shadow-[0_6px_20px_rgba(62,52,42,0.06)] dark:shadow-[0_6px_20px_rgba(0,0,0,0.28)] p-2.5 pb-3.5 space-y-2.5">
-                        {/* Clickable Photo Frame -> Fullscreen Lightbox */}
-                        <button
-                          type="button"
-                          onClick={() => setLightboxIndex(flatIndex)}
-                          aria-label={`開啟 ${entry.shortDate} ${entry.theme.label} 大圖檢視`}
-                          className="block w-full aspect-[4/3] rounded-xl overflow-hidden bg-theme-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-theme-accent active:scale-[0.99] transition-transform"
-                        >
-                          <img
-                            src={entry.src}
-                            alt={entry.captionOrTitle}
-                            loading="lazy"
-                            decoding="async"
-                            referrerPolicy="no-referrer"
-                            onError={handleDriveImageError}
-                            className="w-full h-full object-cover"
-                          />
-                        </button>
+                        {/* Clickable Photo Frame -> Soft Blur Mask for Diaper Photos (tap to reveal), or Fullscreen Lightbox */}
+                        {(() => {
+                          const isBlurredDiaper =
+                            !isViewer &&
+                            isSensitiveDiaperPhoto(entry) &&
+                            !revealedSensitiveIds[entry.id];
+                          return (
+                            <div className="relative w-full aspect-[4/3] rounded-xl overflow-hidden bg-theme-bg">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (isBlurredDiaper) {
+                                    toggleRevealSensitive(entry.id);
+                                  } else {
+                                    setLightboxIndex(flatIndex);
+                                  }
+                                }}
+                                aria-label={
+                                  isBlurredDiaper
+                                    ? '點擊顯示換尿布紀錄原圖'
+                                    : `開啟 ${entry.shortDate} ${entry.theme.label} 大圖檢視`
+                                }
+                                className="block w-full h-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-theme-accent active:scale-[0.99] transition-transform"
+                              >
+                                <img
+                                  src={entry.src}
+                                  alt={entry.captionOrTitle}
+                                  loading="lazy"
+                                  decoding="async"
+                                  referrerPolicy="no-referrer"
+                                  onError={handleDriveImageError}
+                                  className={`w-full h-full object-cover transition-all duration-300 ${
+                                    isBlurredDiaper ? 'blur-xl scale-110 brightness-90' : ''
+                                  }`}
+                                />
+                                {isBlurredDiaper && (
+                                  <div className="absolute inset-0 bg-black/30 backdrop-blur-md flex flex-col items-center justify-center gap-1.5 px-4 text-center">
+                                    <div className="w-10 h-10 rounded-full bg-white/20 border border-white/30 text-white flex items-center justify-center">
+                                      <EyeOff className="w-5 h-5" />
+                                    </div>
+                                    <div className="text-xs font-bold text-white drop-shadow-xs">
+                                      🙈 換尿布／便便紀錄照（已自動模糊保護）
+                                    </div>
+                                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/90 text-[#2F3E36] text-[11px] font-bold shadow-xs">
+                                      <Eye className="w-3 h-3" />
+                                      <span>點擊顯示清晰原圖</span>
+                                    </span>
+                                  </div>
+                                )}
+                              </button>
+                              {!isViewer &&
+                                isSensitiveDiaperPhoto(entry) &&
+                                revealedSensitiveIds[entry.id] && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      toggleRevealSensitive(entry.id);
+                                    }}
+                                    aria-label="重新模糊遮罩"
+                                    className="absolute top-2 right-2 px-2 py-1 rounded-full bg-black/55 hover:bg-black/75 text-white text-[10.5px] font-semibold inline-flex items-center gap-1 backdrop-blur-[2px] active:scale-95 transition-transform"
+                                  >
+                                    <EyeOff className="w-3 h-3" />
+                                    <span>重新遮罩</span>
+                                  </button>
+                                )}
+                            </div>
+                          );
+                        })()}
 
                         {/* Polaroid Chin: Pastel Theme Tag + Prominent Caption/Note + Inline Editor + Footer */}
                         <div className="px-1 space-y-2">
@@ -936,15 +1130,30 @@ export const BabyAlbumTab: React.FC<BabyAlbumTabProps> = ({
               </div>
 
               <div className="grid grid-cols-3 gap-1.5">
-                {group.items.map(({ entry, flatIndex }) => (
+                {group.items.map(({ entry, flatIndex }) => {
+                  const isBlurredDiaper =
+                    !isViewer &&
+                    isSensitiveDiaperPhoto(entry) &&
+                    !revealedSensitiveIds[entry.id];
+                  return (
                   <div
                     key={entry.id}
                     className="relative aspect-square rounded-xl overflow-hidden bg-theme-card border border-theme-border group"
                   >
                     <button
                       type="button"
-                      onClick={() => setLightboxIndex(flatIndex)}
-                      aria-label={`檢視 ${entry.shortDate} ${entry.caregiver} 拍攝的照片`}
+                      onClick={() => {
+                        if (isBlurredDiaper) {
+                          toggleRevealSensitive(entry.id);
+                        } else {
+                          setLightboxIndex(flatIndex);
+                        }
+                      }}
+                      aria-label={
+                        isBlurredDiaper
+                          ? '點擊顯示換尿布紀錄原圖'
+                          : `檢視 ${entry.shortDate} ${entry.caregiver} 拍攝的照片`
+                      }
                       className="block w-full h-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-theme-accent active:scale-[0.98] transition-transform"
                     >
                       <img
@@ -954,8 +1163,18 @@ export const BabyAlbumTab: React.FC<BabyAlbumTabProps> = ({
                         decoding="async"
                         referrerPolicy="no-referrer"
                         onError={handleDriveImageError}
-                        className="w-full h-full object-cover"
+                        className={`w-full h-full object-cover transition-all duration-300 ${
+                          isBlurredDiaper ? 'blur-lg scale-110 brightness-90' : ''
+                        }`}
                       />
+                      {isBlurredDiaper && (
+                        <div className="absolute inset-0 bg-black/35 backdrop-blur-sm flex flex-col items-center justify-center gap-1 px-1.5 text-center">
+                          <span className="text-base leading-none">🙈</span>
+                          <span className="text-[9.5px] font-bold text-white leading-tight drop-shadow-xs">
+                            點擊看原圖
+                          </span>
+                        </div>
+                      )}
                     </button>
                     <div className="absolute inset-x-0 bottom-0 h-11 bg-gradient-to-t from-black/65 via-black/25 to-transparent pointer-events-none" />
                     <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-md bg-black/45 backdrop-blur-[2px] text-[9px] font-semibold text-white/95 max-w-[46%] truncate pointer-events-none">
@@ -1004,7 +1223,8 @@ export const BabyAlbumTab: React.FC<BabyAlbumTabProps> = ({
                       )}
                     </button>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             </section>
           ))}
@@ -1071,6 +1291,143 @@ export const BabyAlbumTab: React.FC<BabyAlbumTabProps> = ({
         onEditComment={onEditComment}
         onDeleteComment={onDeleteComment}
       />
+
+      {/* Swipe-to-Dismiss Custom Album Filter Order & Default Picker Bottom Sheet */}
+      {showFilterSettings && (
+        <div
+          className="fixed inset-0 z-[60] flex items-end justify-center bg-black/55 backdrop-blur-xs"
+          style={filterSettingsSwipe.backdropStyle}
+          onClick={() => setShowFilterSettings(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="自訂相簿分類排序"
+            className="w-full max-w-md max-h-[85vh] flex flex-col rounded-t-3xl bg-theme-card border-t border-x border-theme-border shadow-2xl overflow-hidden"
+            style={filterSettingsSwipe.sheetStyle}
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Drag Handle */}
+            <div
+              {...filterSettingsSwipe.headerTouchHandlers}
+              className="pt-3 pb-1.5 flex justify-center shrink-0 touch-none select-none cursor-grab active:cursor-grabbing"
+            >
+              <div className="w-10 h-1.5 rounded-full bg-[#CBD5CE] dark:bg-[#49514C]" />
+            </div>
+
+            {/* Header */}
+            <div
+              {...filterSettingsSwipe.headerTouchHandlers}
+              className="px-5 py-2.5 flex items-center justify-between gap-2 border-b border-theme-border shrink-0 touch-none select-none"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <Settings className="w-4.5 h-4.5 text-theme-accent shrink-0" />
+                <span className="text-base font-bold text-theme-text truncate">
+                  自訂相簿分類排序與預設
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowFilterSettings(false)}
+                aria-label="關閉分類設定"
+                className="w-9 h-9 rounded-full flex items-center justify-center text-theme-muted hover:bg-theme-hover shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Body */}
+            <div
+              ref={filterSettingsSwipe.scrollContainerRef}
+              {...filterSettingsSwipe.contentTouchHandlers}
+              className="flex-1 overflow-y-auto px-5 py-4 space-y-3"
+            >
+              <p className="text-xs text-theme-muted leading-relaxed">
+                調整相簿上方分類按鈕的顯示順序，並指定每次進入相簿時的預設分類（設定僅獨立保存在這支手機上）。
+              </p>
+
+              <div className="space-y-2">
+                {orderedFilterOptions.map((opt, idx) => {
+                  const isDefault = filterPrefs.defaultFilter === opt.key;
+                  return (
+                    <div
+                      key={opt.key}
+                      className={`rounded-2xl border px-3 py-2.5 flex items-center justify-between gap-2 transition-colors ${
+                        isDefault
+                          ? 'bg-theme-accent/10 border-theme-accent/45'
+                          : 'bg-theme-bg border-theme-border'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="w-5 h-5 rounded-full bg-theme-soft border border-theme-border text-[10px] font-num font-bold text-theme-muted flex items-center justify-center shrink-0">
+                          {idx + 1}
+                        </span>
+                        <span className="text-xs font-bold text-theme-text truncate">
+                          {opt.label}
+                        </span>
+                        {isDefault && (
+                          <span className="px-1.5 py-0.5 rounded-full bg-theme-accent text-white text-[10px] font-bold shrink-0">
+                            預設進入
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        {!isDefault && (
+                          <button
+                            type="button"
+                            onClick={() => handleSetDefaultFilter(opt.key)}
+                            className="min-h-[30px] px-2 rounded-lg bg-theme-card border border-theme-border text-[11px] font-semibold text-theme-muted hover:text-theme-accent-strong active:scale-95 transition-all"
+                          >
+                            設為預設
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() => handleMoveFilter(idx, -1)}
+                          aria-label={`將 ${opt.label} 往上移`}
+                          className="w-8 h-8 rounded-lg bg-theme-card border border-theme-border text-theme-text flex items-center justify-center disabled:opacity-35 active:scale-90 transition-transform"
+                        >
+                          <ArrowUp className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === orderedFilterOptions.length - 1}
+                          onClick={() => handleMoveFilter(idx, 1)}
+                          aria-label={`將 ${opt.label} 往下移`}
+                          className="w-8 h-8 rounded-lg bg-theme-card border border-theme-border text-theme-text flex items-center justify-center disabled:opacity-35 active:scale-90 transition-transform"
+                        >
+                          <ArrowDown className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center gap-2 pt-2 pb-1">
+                <button
+                  type="button"
+                  onClick={handleResetFilterPrefs}
+                  className="min-h-[42px] px-3.5 rounded-xl bg-theme-soft border border-theme-border text-xs font-semibold text-theme-muted hover:text-theme-text flex items-center justify-center gap-1.5 active:scale-95 transition-transform"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>恢復預設</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowFilterSettings(false)}
+                  className="flex-1 min-h-[42px] rounded-xl bg-theme-accent text-white text-xs font-bold flex items-center justify-center gap-1.5 active:scale-95 transition-transform"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>完成</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

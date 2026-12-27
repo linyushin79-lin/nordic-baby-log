@@ -389,7 +389,17 @@ export function useAppUpdate() {
       }
     };
 
-    // Step 2: Update SW registration & activate waiting worker via SKIP_WAITING
+    // Step 2: Clear old static Cache Storage entries first (NEVER touches localStorage!)
+    try {
+      if (typeof window !== 'undefined' && 'caches' in window) {
+        const cacheNames = await window.caches.keys();
+        await Promise.all(cacheNames.map((name) => window.caches.delete(name)));
+      }
+    } catch {
+      // Proceed even if Cache Storage access is restricted
+    }
+
+    // Step 3: Update SW registration & activate waiting worker via SKIP_WAITING
     try {
       if ('serviceWorker' in navigator) {
         navigator.serviceWorker.addEventListener('controllerchange', triggerCleanReload, {
@@ -424,17 +434,7 @@ export function useAppUpdate() {
         }
       }
     } catch {
-      // Proceed to cache cleanup and reload
-    }
-
-    // Step 3: Clear old static Cache Storage entries (NEVER touches localStorage!)
-    try {
-      if (typeof window !== 'undefined' && 'caches' in window) {
-        const cacheNames = await window.caches.keys();
-        await Promise.all(cacheNames.map((name) => window.caches.delete(name)));
-      }
-    } catch {
-      // Proceed even if Cache Storage access is restricted
+      // Proceed to reload
     }
 
     // Step 4: Safety reload even if controllerchange doesn't fire (e.g., no waiting SW)

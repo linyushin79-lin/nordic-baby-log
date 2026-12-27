@@ -138,6 +138,11 @@ interface FamilySyncTabProps {
   onCheckAppUpdate: () => Promise<void>;
   onApplyAppUpdate: () => void;
   onOpenWhatsNew: () => void;
+  onClearCacheAndResync: () => Promise<{
+    ok: boolean;
+    message: string;
+    shouldReload?: boolean;
+  }>;
 }
 
 const DEFAULT_CAREGIVERS = ['媽媽', '爸爸', '保母', '家人'];
@@ -674,6 +679,7 @@ export const FamilySyncTab: React.FC<FamilySyncTabProps> = ({
   onCheckAppUpdate,
   onApplyAppUpdate,
   onOpenWhatsNew,
+  onClearCacheAndResync,
 }) => {
   const [syncPanelTab, setSyncPanelTab] = useState<'setup' | 'connect'>(() =>
     isCloudMode ? 'connect' : 'setup'
@@ -703,6 +709,42 @@ export const FamilySyncTab: React.FC<FamilySyncTabProps> = ({
   const [confirmPurgeDemo, setConfirmPurgeDemo] = useState(false);
   const [purgingDemo, setPurgingDemo] = useState(false);
   const [showDisconnectConfirm, setShowDisconnectConfirm] = useState(false);
+  const [isClearingCache, setIsClearingCache] = useState(false);
+  const [showCacheClearOfflineConfirm, setShowCacheClearOfflineConfirm] = useState(false);
+  const [isSyncingBeforeClear, setIsSyncingBeforeClear] = useState(false);
+
+  const executeCacheClearAndResync = async () => {
+    if (isClearingCache) return;
+    setShowCacheClearOfflineConfirm(false);
+    setIsClearingCache(true);
+    try {
+      await onClearCacheAndResync();
+    } finally {
+      setIsClearingCache(false);
+    }
+  };
+
+  const handleClickClearCache = () => {
+    if (isClearingCache) return;
+    if (offlineQueueCount > 0) {
+      setShowCacheClearOfflineConfirm(true);
+      return;
+    }
+    void executeCacheClearAndResync();
+  };
+
+  const handleSyncBeforeClear = async () => {
+    if (isSyncingBeforeClear) return;
+    setIsSyncingBeforeClear(true);
+    try {
+      const ok = await onPushNow();
+      if (ok) {
+        setShowCacheClearOfflineConfirm(false);
+      }
+    } finally {
+      setIsSyncingBeforeClear(false);
+    }
+  };
 
   useEffect(() => {
     setUrlDraft(gasUrl);
@@ -2228,6 +2270,40 @@ export const FamilySyncTab: React.FC<FamilySyncTabProps> = ({
         </section>
       )}
 
+      {/* Section 9.5: Data & System Maintenance (One-Click Cache Repair & Resync) */}
+      <section className="rounded-2xl bg-theme-card border border-theme-border px-4 py-3.5 space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="text-xs font-bold text-theme-text">資料與系統維護</div>
+          {offlineQueueCount > 0 && (
+            <span className="px-2 py-0.5 rounded-full bg-[#E09F67]/20 text-[#9E5B1E] dark:text-[#F3C698] text-[10px] font-bold font-num">
+              {offlineQueueCount} 筆待同步
+            </span>
+          )}
+        </div>
+
+        <button
+          type="button"
+          disabled={isClearingCache}
+          onClick={handleClickClearCache}
+          className="w-full min-h-[42px] px-3.5 rounded-xl bg-theme-soft hover:bg-theme-hover border border-theme-border text-theme-text text-xs font-bold flex items-center justify-center gap-2 active:scale-[0.98] transition-all disabled:opacity-65"
+        >
+          <RefreshCw
+            className={`w-3.5 h-3.5 text-theme-accent shrink-0 ${
+              isClearingCache ? 'animate-spin' : ''
+            }`}
+          />
+          <span>
+            {isClearingCache
+              ? '正在清除快取並重新同步...'
+              : '🧹 清除本機快取並重新同步'}
+          </span>
+        </button>
+
+        <p className="text-[11px] text-theme-muted leading-relaxed">
+          當畫面卡在舊版、同步異常或資料顯示不完整時使用。不會刪除 Google 試算表與雲端硬碟裡的任何資料，也不會登出你的連線金鑰。
+        </p>
+      </section>
+
       {/* Section 10: App Version, Release Notes Replay & Manual Update Check */}
       <section className="rounded-2xl bg-theme-card border border-theme-border px-4 py-3.5 space-y-3">
         <div className="flex items-start justify-between gap-3">
@@ -2365,6 +2441,68 @@ export const FamilySyncTab: React.FC<FamilySyncTabProps> = ({
               >
                 確認斷開連線
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Centered Confirmation Popup for Cache Clear when Offline Pending Queue Exists */}
+      {showCacheClearOfflineConfirm && (
+        <div
+          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-5"
+          onClick={() => setShowCacheClearOfflineConfirm(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="cache-clear-offline-title"
+            className="w-full max-w-xs rounded-2xl bg-theme-card border border-theme-border p-5 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="space-y-2">
+              <h3
+                id="cache-clear-offline-title"
+                className="text-base font-bold text-theme-text leading-snug"
+              >
+                ⚠️ 尚有離線待同步紀錄
+              </h3>
+              <p className="text-xs text-theme-muted leading-relaxed">
+                ⚠️ 目前尚有 {offlineQueueCount} 筆離線待同步紀錄，建議先點『立即同步』。強制清除快取將會遺失這些未上傳的紀錄，確定要繼續嗎？
+              </p>
+            </div>
+
+            <div className="space-y-2">
+              {isCloudMode && isOnline && (
+                <button
+                  type="button"
+                  disabled={isSyncingBeforeClear}
+                  onClick={() => void handleSyncBeforeClear()}
+                  className="w-full min-h-[42px] rounded-xl bg-theme-accent text-white text-xs font-bold flex items-center justify-center gap-1.5 active:scale-[0.98] transition-transform disabled:opacity-65"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${isSyncingBeforeClear ? 'animate-spin' : ''}`}
+                  />
+                  <span>{isSyncingBeforeClear ? '正在同步中...' : '立即同步'}</span>
+                </button>
+              )}
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowCacheClearOfflineConfirm(false)}
+                  className="flex-1 min-h-[42px] rounded-xl bg-theme-bg border border-theme-border text-xs font-semibold text-theme-text hover:bg-theme-hover active:scale-[0.98] transition-transform"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  disabled={isClearingCache}
+                  onClick={() => void executeCacheClearAndResync()}
+                  className="flex-1 min-h-[42px] rounded-xl bg-[#D05A4B] text-white text-xs font-bold active:scale-[0.98] transition-transform disabled:opacity-65"
+                >
+                  仍要清除並重整
+                </button>
+              </div>
             </div>
           </div>
         </div>

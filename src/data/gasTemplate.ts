@@ -246,7 +246,7 @@ function writeStateSnapshot_(stateSheet, jsonStr) {
 function doGet(e) {
   try {
     const { stateSheet, logSheet, memberSheet } = getOrCreateSheets_();
-    const reqKey = e && e.parameter ? e.parameter.key : '';
+    const reqKey = e && e.parameter ? (e.parameter.key || e.parameter.token || '') : '';
     const auth = validateAccessKey_(memberSheet, reqKey);
     if (!auth.valid) {
       return jsonResponse_({ ok: false, error: auth.error });
@@ -287,11 +287,37 @@ function doGet(e) {
   }
 }
 
+/**
+ * 合併並保留試算表既有的最新照片留言（避免爸媽推送 save_snapshot 時覆蓋親友剛送出的留言）
+ */
+function mergeExistingComments_(existingLog, incomingComments) {
+  const clientClean = Array.isArray(incomingComments)
+    ? incomingComments.filter(function (c) {
+        return c && typeof c.id === 'string' && c.id.indexOf('cmt-local-') !== 0;
+      })
+    : [];
+
+  // 若雲端尚未存在此筆紀錄（全新照片），沿用傳入的非暫存留言
+  if (!existingLog) {
+    return clientClean;
+  }
+
+  // 若雲端已有此筆紀錄，雲端透過 add_comment / edit_comment / delete_comment 寫入的 comments 為準
+  const serverComments = Array.isArray(existingLog.comments) ? existingLog.comments : null;
+  if (serverComments !== null) {
+    return serverComments;
+  }
+  return clientClean;
+}
+
 function doPost(e) {
+  const lock = LockService.getScriptLock();
+  let hasLock = false;
   try {
+    hasLock = lock.tryLock(10000);
     const { stateSheet, logSheet, memberSheet } = getOrCreateSheets_();
     const body = JSON.parse(e.postData.contents);
-    const reqKey = body.key || (e && e.parameter ? e.parameter.key : '');
+    const reqKey = body.key || body.token || (e && e.parameter ? (e.parameter.key || e.parameter.token || '') : '');
     const auth = validateAccessKey_(memberSheet, reqKey);
     if (!auth.valid) {
       return jsonResponse_({ ok: false, error: auth.error });
@@ -299,7 +325,7 @@ function doPost(e) {
 
     // 允許所有驗證通過的成員（包含 viewer 僅檢視親友）進行照片留言互動
     if (body.action === 'add_comment' || body.action === 'edit_comment' || body.action === 'delete_comment') {
-      return handlePhotoComment_(stateSheet, body, auth.member);
+      return handlePhotoComment_(stateSheet, logSheet, body, auth.member);
     }
 
     if (auth.member && auth.member.role === 'viewer') {
@@ -308,8 +334,20 @@ function doPost(e) {
 
     const snapshot = body.snapshot;
     const uploadedPhotos = {};
+    const mergedCommentsByLogId = {};
 
     if (snapshot) {
+      // 寫入 snapshot 前先讀取雲端現有狀態，合併保留親友／管理員最新留言，避免覆蓋遺失
+      const existingState = readStateSnapshot_(stateSheet);
+      const existingLogsById = {};
+      if (existingState && Array.isArray(existingState.logs)) {
+        existingState.logs.forEach(function (existingItem) {
+          if (existingItem && existingItem.id) {
+            existingLogsById[existingItem.id] = existingItem;
+          }
+        });
+      }
+
       if (Array.isArray(snapshot.logs)) {
         snapshot.logs = snapshot.logs.map(function (item) {
           const uploaded = saveBase64PhotoToDrive_(item);
@@ -318,6 +356,15 @@ function doPost(e) {
             uploadedPhotos[uploaded.id] = uploaded.photoDriveUrl;
             if (uploaded.photoDataUrl) {
               delete uploaded.photoDataUrl;
+            }
+          }
+          const existingLog = uploaded && uploaded.id ? existingLogsById[uploaded.id] : null;
+          const prevClientJson = JSON.stringify(Array.isArray(uploaded.comments) ? uploaded.comments : []);
+          const mergedComments = mergeExistingComments_(existingLog, uploaded.comments);
+          if (mergedComments.length > 0 || (existingLog && Array.isArray(existingLog.comments))) {
+            uploaded.comments = mergedComments;
+            if (JSON.stringify(mergedComments) !== prevClientJson) {
+              mergedCommentsByLogId[uploaded.id] = mergedComments;
             }
           }
           return uploaded;
@@ -425,13 +472,20 @@ function doPost(e) {
       ok: true,
       updatedAt: new Date().toISOString(),
       uploadedPhotos: uploadedPhotos,
+      mergedCommentsByLogId: mergedCommentsByLogId,
     });
   } catch (err) {
     return jsonResponse_({ ok: false, error: String(err) });
+  } finally {
+    if (hasLock) {
+      try {
+        lock.releaseLock();
+      } catch (releaseErr) {}
+    }
   }
 }
 
-function handlePhotoComment_(stateSheet, body, member) {
+function handlePhotoComment_(stateSheet, logSheet, body, member) {
   const snapshot = readStateSnapshot_(stateSheet) || {};
   if (!Array.isArray(snapshot.logs)) {
     return jsonResponse_({ ok: false, error: '找不到照片紀錄' });
@@ -447,39 +501,73 @@ function handlePhotoComment_(stateSheet, body, member) {
     targetLog.comments = [];
   }
 
-  const actorName = member ? member.name : (body.author || '家人');
-  const actorRole = member ? member.role : 'admin';
+  const actorName = (member && member.name) ? member.name : (String(body.author || '').trim() || '家人');
+  const actorRole = (member && member.role) ? member.role : 'admin';
+  const actorId = (member && member.id)
+    ? member.id
+    : (String(body.memberId || '').trim() || (actorRole === 'admin' ? 'admin' : ''));
   const nowIso = new Date().toISOString();
+  let affectedComment = null;
 
   if (body.action === 'add_comment') {
     const text = String(body.text || '').trim();
     if (!text) return jsonResponse_({ ok: false, error: '留言內容不可為空' });
-    targetLog.comments.push({
+    affectedComment = {
       id: 'cmt-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
       author: actorName,
-      authorId: member ? member.id : 'admin',
+      authorId: actorId || 'member',
       text: text,
       createdAt: nowIso,
       updatedAt: nowIso,
-    });
+    };
+    targetLog.comments.push(affectedComment);
   } else if (body.action === 'edit_comment') {
     const cmt = targetLog.comments.find(function (c) { return c.id === body.commentId; });
     if (!cmt) return jsonResponse_({ ok: false, error: '找不到該則留言' });
-    if (actorRole !== 'admin' && cmt.authorId !== (member ? member.id : '')) {
+    if (actorRole !== 'admin' && cmt.authorId !== actorId) {
       return jsonResponse_({ ok: false, error: '只能修改自己的留言' });
     }
-    cmt.text = String(body.text || '').trim();
+    const nextText = String(body.text || '').trim();
+    if (!nextText) return jsonResponse_({ ok: false, error: '留言內容不可為空' });
+    cmt.text = nextText;
     cmt.updatedAt = nowIso;
+    affectedComment = cmt;
   } else if (body.action === 'delete_comment') {
     const idx = targetLog.comments.findIndex(function (c) { return c.id === body.commentId; });
     if (idx < 0) return jsonResponse_({ ok: false, error: '找不到該則留言' });
     const cmt = targetLog.comments[idx];
-    if (actorRole !== 'admin' && cmt.authorId !== (member ? member.id : '')) {
+    if (actorRole !== 'admin' && cmt.authorId !== actorId) {
       return jsonResponse_({ ok: false, error: '只能刪除自己的留言' });
     }
+    affectedComment = cmt;
     targetLog.comments.splice(idx, 1);
   }
 
   writeStateSnapshot_(stateSheet, JSON.stringify(snapshot));
-  return jsonResponse_({ ok: true, logId: logId, comments: targetLog.comments });
+
+  // 同步更新 DailyLogs 分頁中對應照片的 rawJson（維持兩邊一致）
+  try {
+    const logRows = logSheet.getDataRange().getValues();
+    for (let i = 1; i < logRows.length; i++) {
+      if (String(logRows[i][0] || '').trim() === logId) {
+        let rawJson = JSON.stringify(targetLog);
+        if (rawJson.length > 45000 && targetLog.photoDataUrl) {
+          const safeCopy = Object.assign({}, targetLog);
+          delete safeCopy.photoDataUrl;
+          rawJson = JSON.stringify(safeCopy);
+        }
+        logSheet.getRange(i + 1, 7).setValue(rawJson);
+        break;
+      }
+    }
+  } catch (syncLogErr) {}
+
+  return jsonResponse_({
+    ok: true,
+    action: body.action,
+    logId: logId,
+    deleted: body.action === 'delete_comment',
+    comment: affectedComment,
+    comments: targetLog.comments,
+  });
 }`;

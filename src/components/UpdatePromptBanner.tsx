@@ -8,6 +8,7 @@ interface UpdatePromptBannerProps {
   remoteVersion: string | null;
   remoteTitle: string | null;
   isUpdating: boolean;
+  offlineQueueCount?: number;
   onUpdateNow: () => void;
   onDismiss: () => void;
 }
@@ -17,6 +18,7 @@ export const UpdatePromptBanner: React.FC<UpdatePromptBannerProps> = ({
   remoteVersion,
   remoteTitle,
   isUpdating,
+  offlineQueueCount = 0,
   onUpdateNow,
   onDismiss,
 }) => {
@@ -42,7 +44,9 @@ export const UpdatePromptBanner: React.FC<UpdatePromptBannerProps> = ({
             {headline}
           </div>
           <p className="text-[11px] text-theme-muted leading-relaxed mt-0.5">
-            更新後完整保留現有試算表與寶寶資料
+            {offlineQueueCount > 0
+              ? `⚠️ 目前有 ${offlineQueueCount} 筆離線待同步紀錄，更新前會先提醒確認`
+              : '更新後完整保留現有試算表與寶寶資料'}
           </p>
         </div>
       </div>

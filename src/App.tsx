@@ -90,6 +90,8 @@ export default function App() {
   const [albumJumpTarget, setAlbumJumpTarget] = useState<AlbumExternalJumpTarget | null>(null);
   const [isPhotoCaptionEditing, setIsPhotoCaptionEditing] = useState(false);
   const [isWellBabyScheduleEditing, setIsWellBabyScheduleEditing] = useState(false);
+  const [showUpdateOfflineGuard, setShowUpdateOfflineGuard] = useState(false);
+  const [isSyncingBeforeUpdate, setIsSyncingBeforeUpdate] = useState(false);
   const [snowBurstKey, setSnowBurstKey] = useState(0);
 
   const christmas = useChristmasTheme();
@@ -378,6 +380,30 @@ export default function App() {
       collabNotify.markLocalSaveSeen(saved.timestamp, store.activeWorkspaceId);
       showToast('已結束計時並儲存睡眠紀錄', maybeLineShareUrl(saved));
     }
+  };
+
+  const handleAddPhotoComment = async (logId: string, text: string) => {
+    const res = await store.addPhotoComment(logId, text);
+    if (!res.ok) {
+      showToast(`⚠️ ${res.error || '留言送出失敗，請稍後再試'}`);
+    }
+    return res;
+  };
+
+  const handleEditPhotoComment = async (logId: string, commentId: string, text: string) => {
+    const res = await store.editPhotoComment(logId, commentId, text);
+    if (!res.ok) {
+      showToast(`⚠️ ${res.error || '更新留言失敗，請稍後再試'}`);
+    }
+    return res;
+  };
+
+  const handleDeletePhotoComment = async (logId: string, commentId: string) => {
+    const res = await store.deletePhotoComment(logId, commentId);
+    if (!res.ok) {
+      showToast(`⚠️ ${res.error || '刪除留言失敗，請稍後再試'}`);
+    }
+    return res;
   };
 
   const handleClickCollabBanner = () => {
@@ -683,9 +709,9 @@ export default function App() {
               onSavePhotoNote={handleSavePhotoNote}
               onUpdatePhoto={handleUpdatePhoto}
               onDeletePhoto={handleDeleteLog}
-              onAddComment={store.addPhotoComment}
-              onEditComment={store.editPhotoComment}
-              onDeleteComment={store.deletePhotoComment}
+              onAddComment={handleAddPhotoComment}
+              onEditComment={handleEditPhotoComment}
+              onDeleteComment={handleDeletePhotoComment}
               onEditingChange={setIsPhotoCaptionEditing}
             />
           )}
@@ -957,8 +983,30 @@ export default function App() {
                   showToast('暫時無法檢查更新，請稍後再試');
                 }
               }}
-              onApplyAppUpdate={() => void appUpdate.applyUpdate()}
+              onApplyAppUpdate={() => {
+                if (store.offlineQueueCount > 0) {
+                  setShowUpdateOfflineGuard(true);
+                } else {
+                  void appUpdate.applyUpdate();
+                }
+              }}
               onOpenWhatsNew={appUpdate.openWhatsNew}
+              onClearCacheAndResync={async () => {
+                const res = await store.clearLocalCacheAndResync();
+                showToast(res.message);
+                if (res.ok && res.shouldReload) {
+                  window.setTimeout(() => {
+                    try {
+                      const url = new URL(window.location.href);
+                      url.searchParams.set('_updated', String(Date.now()));
+                      window.location.replace(url.toString());
+                    } catch {
+                      window.location.reload();
+                    }
+                  }, 900);
+                }
+                return res;
+              }}
             />
           )}
 
@@ -974,9 +1022,90 @@ export default function App() {
           remoteVersion={appUpdate.remoteVersion}
           remoteTitle={appUpdate.remoteTitle}
           isUpdating={appUpdate.isUpdating}
-          onUpdateNow={() => void appUpdate.applyUpdate()}
+          offlineQueueCount={store.offlineQueueCount}
+          onUpdateNow={() => {
+            if (store.offlineQueueCount > 0) {
+              setShowUpdateOfflineGuard(true);
+            } else {
+              void appUpdate.applyUpdate();
+            }
+          }}
           onDismiss={appUpdate.dismissBanner}
         />
+
+        {/* Offline Pending Queue Guard Modal Before PWA Update */}
+        {showUpdateOfflineGuard && (
+          <div
+            className="fixed inset-0 z-[60] bg-black/55 backdrop-blur-xs flex items-center justify-center p-5"
+            onClick={() => setShowUpdateOfflineGuard(false)}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="update-offline-guard-title"
+              className="w-full max-w-xs rounded-2xl bg-theme-card border border-theme-border p-5 shadow-2xl space-y-4"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="space-y-2">
+                <h3
+                  id="update-offline-guard-title"
+                  className="text-base font-bold text-theme-text leading-snug"
+                >
+                  ⚠️ 更新前偵測到離線待同步紀錄
+                </h3>
+                <p className="text-xs text-theme-muted leading-relaxed">
+                  目前尚有 {store.offlineQueueCount} 筆離線待同步紀錄尚未上傳至雲端。建議先點「立即同步」再進行版本更新，避免重新整理時遺失未上傳的資料。
+                </p>
+              </div>
+
+              <div className="space-y-2">
+                {store.isCloudMode && store.isOnline && (
+                  <button
+                    type="button"
+                    disabled={isSyncingBeforeUpdate}
+                    onClick={async () => {
+                      setIsSyncingBeforeUpdate(true);
+                      try {
+                        const ok = await store.pushNow();
+                        if (ok) {
+                          setShowUpdateOfflineGuard(false);
+                          showToast('✅ 離線紀錄已同步完成，現在可以安心更新！');
+                        } else {
+                          showToast('同步尚未完成，請確認網路狀態後再試');
+                        }
+                      } finally {
+                        setIsSyncingBeforeUpdate(false);
+                      }
+                    }}
+                    className="w-full min-h-[42px] rounded-xl bg-theme-accent text-white text-xs font-bold flex items-center justify-center gap-1.5 active:scale-[0.98] transition-transform disabled:opacity-65"
+                  >
+                    <span>{isSyncingBeforeUpdate ? '正在同步中...' : '先立即同步'}</span>
+                  </button>
+                )}
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowUpdateOfflineGuard(false)}
+                    className="flex-1 min-h-[42px] rounded-xl bg-theme-bg border border-theme-border text-xs font-semibold text-theme-text hover:bg-theme-hover active:scale-[0.98] transition-transform"
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowUpdateOfflineGuard(false);
+                      void appUpdate.applyUpdate();
+                    }}
+                    className="flex-1 min-h-[42px] rounded-xl bg-[#D05A4B] text-white text-xs font-bold active:scale-[0.98] transition-transform"
+                  >
+                    仍要立即更新
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Post-Update What's New Modal (auto-opens once per new version + replayable in Settings) */}
         <WhatsNewModal
@@ -1160,9 +1289,9 @@ export default function App() {
           currentMemberId={store.currentMemberId}
           currentCaregiver={store.caregiver}
           onClose={() => setCollabCommentsPhotoId(null)}
-          onAddComment={store.addPhotoComment}
-          onEditComment={store.editPhotoComment}
-          onDeleteComment={store.deletePhotoComment}
+          onAddComment={handleAddPhotoComment}
+          onEditComment={handleEditPhotoComment}
+          onDeleteComment={handleDeletePhotoComment}
         />
 
         {/* Multi-Workspace Switcher Bottom Sheet */}

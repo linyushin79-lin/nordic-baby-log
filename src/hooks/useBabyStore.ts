@@ -111,6 +111,10 @@ function stripDemoRecordsFromSnapshot(snapshot: SyncPayload): SyncPayload {
           delete copy.photoDataUrl;
         }
       }
+      // Never upload transient optimistic cmt-local-* comment IDs inside a full snapshot
+      if (Array.isArray(copy.comments) && copy.comments.some((c) => c.id.startsWith('cmt-local-'))) {
+        copy.comments = copy.comments.filter((c) => !c.id.startsWith('cmt-local-'));
+      }
       return copy;
     });
 
@@ -1307,7 +1311,12 @@ export function useBabyStore(options?: {
         const res = await fetch(targetUrl, {
           method: 'POST',
           headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          body: JSON.stringify({ key: targetKey || undefined, snapshot: sanitizedSnapshot }),
+          body: JSON.stringify({
+            action: 'save_snapshot',
+            key: targetKey || undefined,
+            token: targetKey || undefined,
+            snapshot: sanitizedSnapshot,
+          }),
         });
         if (!res.ok) {
           throw new Error(`HTTP ${res.status}`);
@@ -1317,28 +1326,49 @@ export function useBabyStore(options?: {
           throw new Error(json.error || '試算表寫入失敗');
         }
 
-        // If GAS returned uploaded Google Drive URLs, immediately swap local heavy photoDataUrl -> cloud photoDriveUrl
+        // If GAS returned uploaded Google Drive URLs or merged latest cloud comments, immediately apply locally
         const uploadedMap =
           json && json.uploadedPhotos && typeof json.uploadedPhotos === 'object'
             ? (json.uploadedPhotos as Record<string, string>)
             : null;
-        if (uploadedMap && Object.keys(uploadedMap).length > 0) {
+        const mergedCommentsMap =
+          json && json.mergedCommentsByLogId && typeof json.mergedCommentsByLogId === 'object'
+            ? (json.mergedCommentsByLogId as Record<string, PhotoComment[]>)
+            : null;
+
+        if (
+          (uploadedMap && Object.keys(uploadedMap).length > 0) ||
+          (mergedCommentsMap && Object.keys(mergedCommentsMap).length > 0)
+        ) {
           setData((curr) => {
             let changed = false;
             const nextLogs = curr.logs.map((l) => {
-              const rawUrl = uploadedMap[l.id];
-              if (!rawUrl) return l;
-              const directUrl = resolveImageUrl(rawUrl) || rawUrl;
-              if (l.photoDriveUrl === directUrl && !l.photoDataUrl) return l;
-              changed = true;
-              const nextLog: DailyLogItem = { ...l, photoDriveUrl: directUrl };
-              if (pendingPhotoLogIds.has(l.id) || l.photoDataUrl) {
-                delete nextLog.photoDataUrl;
+              let nextLog = l;
+              const rawUrl = uploadedMap?.[l.id];
+              if (rawUrl) {
+                const directUrl = resolveImageUrl(rawUrl) || rawUrl;
+                if (l.photoDriveUrl !== directUrl || l.photoDataUrl) {
+                  changed = true;
+                  nextLog = { ...nextLog, photoDriveUrl: directUrl };
+                  if (pendingPhotoLogIds.has(l.id) || nextLog.photoDataUrl) {
+                    delete nextLog.photoDataUrl;
+                  }
+                }
+              }
+              const mergedComments = mergedCommentsMap?.[l.id];
+              if (Array.isArray(mergedComments)) {
+                const prevJson = JSON.stringify(nextLog.comments || []);
+                const nextJson = JSON.stringify(mergedComments);
+                if (prevJson !== nextJson) {
+                  changed = true;
+                  nextLog = { ...nextLog, comments: mergedComments };
+                }
               }
               return nextLog;
             });
             if (!changed) return curr;
             const updated: SyncPayload = { ...curr, logs: nextLogs };
+            dataRef.current = updated;
             persistData(updated);
             return updated;
           });
@@ -2553,6 +2583,22 @@ export function useBabyStore(options?: {
     [persistData]
   );
 
+  const resolveCommentAuth = useCallback(() => {
+    const token = (
+      inviteSession?.token ||
+      resolvedInvite.member?.token ||
+      syncKeyRef.current ||
+      ''
+    ).trim();
+    const memberId = (
+      resolvedInvite.member?.id ||
+      inviteSession?.memberId ||
+      currentMemberId ||
+      ''
+    ).trim();
+    return { token, memberId };
+  }, [inviteSession, resolvedInvite.member, currentMemberId]);
+
   const addPhotoComment = useCallback(
     async (logId: string, text: string): Promise<{ ok: boolean; error?: string }> => {
       const cleanText = text.trim();
@@ -2560,28 +2606,36 @@ export function useBabyStore(options?: {
 
       const targetWsId = activeWorkspaceIdRef.current;
       const targetUrl = gasUrlRef.current.trim();
-      const targetKey = syncKeyRef.current.trim();
+      const { token: targetToken, memberId: targetMemberId } = resolveCommentAuth();
       const tempId = `cmt-local-${Date.now()}`;
       const optimisticComment: PhotoComment = {
         id: tempId,
         author: effectiveCaregiver,
-        authorId: currentMemberId || 'local',
+        authorId: targetMemberId || 'local',
         text: cleanText,
         createdAt: new Date().toISOString(),
         updatedAt: '',
       };
 
-      if (isValidGasUrl(targetUrl) && !navigator.onLine) {
-        return { ok: false, error: '目前處於離線狀態，請恢復連線後再傳送留言' };
+      if (isValidGasUrl(targetUrl)) {
+        if (!navigator.onLine) {
+          return { ok: false, error: '目前處於離線狀態，請恢復連線後再傳送留言' };
+        }
+        if (!targetToken) {
+          return {
+            ok: false,
+            error: '缺少專屬連線金鑰（token），無法寫入雲端留言，請重新從邀請連結開啟',
+          };
+        }
       }
 
       const prevLog = dataRef.current.logs.find((l) => l.id === logId);
       const prevCommentsSnapshot = Array.isArray(prevLog?.comments) ? [...prevLog.comments] : [];
 
       updateLogCommentsLocally(logId, (prev) => [...prev, optimisticComment]);
-      onLocalCommentsSavedRef.current?.([tempId], targetWsId);
 
       if (!isValidGasUrl(targetUrl)) {
+        onLocalCommentsSavedRef.current?.([tempId], targetWsId);
         return { ok: true };
       }
 
@@ -2590,8 +2644,11 @@ export function useBabyStore(options?: {
           method: 'POST',
           headers: { 'Content-Type': 'text/plain;charset=utf-8' },
           body: JSON.stringify({
-            key: targetKey || undefined,
             action: 'add_comment',
+            key: targetToken,
+            token: targetToken,
+            memberId: targetMemberId || undefined,
+            role: currentRole,
             logId,
             text: cleanText,
             author: effectiveCaregiver,
@@ -2602,13 +2659,39 @@ export function useBabyStore(options?: {
         if (!json || json.ok === false) {
           throw new Error(json?.error || '留言送出失敗');
         }
-        if (activeWorkspaceIdRef.current === targetWsId && Array.isArray(json.comments)) {
-          const serverComments = json.comments as PhotoComment[];
-          updateLogCommentsLocally(logId, () => serverComments);
-          onLocalCommentsSavedRef.current?.(
-            serverComments.map((c) => c.id),
-            targetWsId
+
+        // Strict verification: backend MUST return official server comments or official comment ID
+        // (prevents old GAS deployments from silently returning { ok: true } without saving)
+        const serverComments = Array.isArray(json.comments)
+          ? (json.comments as PhotoComment[])
+          : null;
+        const singleComment =
+          json.comment &&
+          typeof json.comment === 'object' &&
+          typeof (json.comment as PhotoComment).id === 'string' &&
+          !(json.comment as PhotoComment).id.startsWith('cmt-local-')
+            ? (json.comment as PhotoComment)
+            : null;
+
+        if (!serverComments && !singleComment) {
+          throw new Error(
+            '雲端後端未支援獨立留言寫入（未回傳正式留言 ID），請至「成員設定」複製最新 GAS 後端程式碼並重新部署！'
           );
+        }
+
+        if (activeWorkspaceIdRef.current === targetWsId) {
+          if (serverComments) {
+            updateLogCommentsLocally(logId, () => serverComments);
+            onLocalCommentsSavedRef.current?.(
+              serverComments.map((c) => c.id),
+              targetWsId
+            );
+          } else if (singleComment) {
+            updateLogCommentsLocally(logId, (prev) =>
+              prev.map((c) => (c.id === tempId ? singleComment : c))
+            );
+            onLocalCommentsSavedRef.current?.([singleComment.id], targetWsId);
+          }
         }
         return { ok: true };
       } catch (err) {
@@ -2617,11 +2700,14 @@ export function useBabyStore(options?: {
         }
         return {
           ok: false,
-          error: err instanceof Error ? err.message : '留言送出失敗，請確認雲端後端已更新至最新版',
+          error:
+            err instanceof Error
+              ? err.message
+              : '留言送出失敗，請確認網路與雲端後端已更新至最新版',
         };
       }
     },
-    [effectiveCaregiver, currentMemberId, updateLogCommentsLocally]
+    [effectiveCaregiver, currentRole, resolveCommentAuth, updateLogCommentsLocally]
   );
 
   const editPhotoComment = useCallback(
@@ -2635,10 +2721,15 @@ export function useBabyStore(options?: {
 
       const targetWsId = activeWorkspaceIdRef.current;
       const targetUrl = gasUrlRef.current.trim();
-      const targetKey = syncKeyRef.current.trim();
+      const { token: targetToken, memberId: targetMemberId } = resolveCommentAuth();
 
-      if (isValidGasUrl(targetUrl) && !navigator.onLine) {
-        return { ok: false, error: '目前處於離線狀態，無法編輯雲端留言' };
+      if (isValidGasUrl(targetUrl)) {
+        if (!navigator.onLine) {
+          return { ok: false, error: '目前處於離線狀態，無法編輯雲端留言' };
+        }
+        if (!targetToken) {
+          return { ok: false, error: '缺少專屬連線金鑰（token），無法編輯雲端留言' };
+        }
       }
 
       const prevLog = dataRef.current.logs.find((l) => l.id === logId);
@@ -2658,17 +2749,26 @@ export function useBabyStore(options?: {
           method: 'POST',
           headers: { 'Content-Type': 'text/plain;charset=utf-8' },
           body: JSON.stringify({
-            key: targetKey || undefined,
             action: 'edit_comment',
+            key: targetToken,
+            token: targetToken,
+            memberId: targetMemberId || undefined,
+            role: currentRole,
             logId,
             commentId,
             text: cleanText,
+            author: effectiveCaregiver,
           }),
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const json = await res.json();
         if (!json || json.ok === false) {
           throw new Error(json?.error || '編輯留言失敗');
+        }
+        if (!Array.isArray(json.comments) && !json.comment) {
+          throw new Error(
+            '雲端後端未支援編輯留言（未回傳最新留言列表），請確認 GAS 後端已更新並重新部署！'
+          );
         }
         if (activeWorkspaceIdRef.current === targetWsId && Array.isArray(json.comments)) {
           updateLogCommentsLocally(logId, () => json.comments as PhotoComment[]);
@@ -2684,17 +2784,22 @@ export function useBabyStore(options?: {
         };
       }
     },
-    [updateLogCommentsLocally]
+    [effectiveCaregiver, currentRole, resolveCommentAuth, updateLogCommentsLocally]
   );
 
   const deletePhotoComment = useCallback(
     async (logId: string, commentId: string): Promise<{ ok: boolean; error?: string }> => {
       const targetWsId = activeWorkspaceIdRef.current;
       const targetUrl = gasUrlRef.current.trim();
-      const targetKey = syncKeyRef.current.trim();
+      const { token: targetToken, memberId: targetMemberId } = resolveCommentAuth();
 
-      if (isValidGasUrl(targetUrl) && !navigator.onLine) {
-        return { ok: false, error: '目前處於離線狀態，無法刪除雲端留言' };
+      if (isValidGasUrl(targetUrl)) {
+        if (!navigator.onLine) {
+          return { ok: false, error: '目前處於離線狀態，無法刪除雲端留言' };
+        }
+        if (!targetToken) {
+          return { ok: false, error: '缺少專屬連線金鑰（token），無法刪除雲端留言' };
+        }
       }
 
       const prevLog = dataRef.current.logs.find((l) => l.id === logId);
@@ -2711,8 +2816,11 @@ export function useBabyStore(options?: {
           method: 'POST',
           headers: { 'Content-Type': 'text/plain;charset=utf-8' },
           body: JSON.stringify({
-            key: targetKey || undefined,
             action: 'delete_comment',
+            key: targetToken,
+            token: targetToken,
+            memberId: targetMemberId || undefined,
+            role: currentRole,
             logId,
             commentId,
           }),
@@ -2721,6 +2829,11 @@ export function useBabyStore(options?: {
         const json = await res.json();
         if (!json || json.ok === false) {
           throw new Error(json?.error || '刪除留言失敗');
+        }
+        if (!Array.isArray(json.comments) && json.deleted !== true) {
+          throw new Error(
+            '雲端後端未支援刪除留言，請確認 GAS 後端已更新並重新部署！'
+          );
         }
         if (activeWorkspaceIdRef.current === targetWsId && Array.isArray(json.comments)) {
           updateLogCommentsLocally(logId, () => json.comments as PhotoComment[]);
@@ -2736,7 +2849,7 @@ export function useBabyStore(options?: {
         };
       }
     },
-    [updateLogCommentsLocally]
+    [currentRole, resolveCommentAuth, updateLogCommentsLocally]
   );
 
   const startSleepTimer = useCallback(() => {
@@ -2848,6 +2961,119 @@ export function useBabyStore(options?: {
     };
   }, [persistData, persistQueue, pullFromCloud, setActiveBabyId]);
 
+  /**
+   * One-tap cache repair & resync:
+   * - Strictly preserves all workspace connections (savedWorkspaces, activeWorkspaceId, gasUrl, syncKey)
+   *   and device UI preferences (theme, album filter sort order, caregiver, etc.).
+   * - Clears ONLY the active workspace's local logs cache, lastSyncedAt, offline queue, and browser Cache Storage.
+   * - Checks Service Worker for updates (SKIP_WAITING if waiting) and forces a full fresh GET pull from GAS.
+   */
+  const clearLocalCacheAndResync = useCallback(async (): Promise<{
+    ok: boolean;
+    message: string;
+    shouldReload?: boolean;
+  }> => {
+    const targetWsId = activeWorkspaceIdRef.current;
+    const isBoundCloud = isValidGasUrl(gasUrlRef.current);
+
+    if (isBoundCloud && typeof navigator !== 'undefined' && !navigator.onLine) {
+      return {
+        ok: false,
+        message: '目前處於離線狀態，請先恢復網路連線再清除快取並重新同步。',
+        shouldReload: false,
+      };
+    }
+
+    // 1. Clear ONLY active workspace local logs cache, lastSyncedAt, and offline queue
+    //    (NEVER touches savedWorkspaces, activeWorkspaceId, gasUrl, syncKey, or UI preferences)
+    pendingPushSnapshotRef.current = null;
+    persistQueue([], targetWsId);
+    setLastSyncedAt(null);
+    updateWorkspaceRecord(targetWsId, { lastSyncedAt: undefined });
+
+    if (isBoundCloud) {
+      const clearedCachePayload: SyncPayload = {
+        ...dataRef.current,
+        logs: [],
+        updatedAt: '',
+      };
+      dataRef.current = clearedCachePayload;
+      setData(clearedCachePayload);
+      try {
+        localStorage.removeItem(wsDataKey(targetWsId));
+        if (targetWsId === DEFAULT_WORKSPACE_ID) {
+          localStorage.removeItem(STORAGE_KEYS.DATA);
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
+
+    // 2. Clear browser Cache Storage (caches.keys())
+    try {
+      if (typeof window !== 'undefined' && 'caches' in window) {
+        const cacheNames = await window.caches.keys();
+        await Promise.all(cacheNames.map((name) => window.caches.delete(name)));
+      }
+    } catch {
+      // ignore Cache Storage errors
+    }
+
+    // 3. Trigger Service Worker update & activate waiting worker via SKIP_WAITING
+    let swActivated = false;
+    try {
+      if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+        const reg = await navigator.serviceWorker.getRegistration().catch(() => undefined);
+        if (reg) {
+          try {
+            await reg.update();
+          } catch {
+            // ignore offline/transient SW update errors
+          }
+          if (reg.waiting) {
+            swActivated = true;
+            reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+          } else if (reg.installing) {
+            const installing = reg.installing;
+            installing.addEventListener('statechange', () => {
+              if (installing.state === 'installed' && reg.waiting) {
+                reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+              }
+            });
+          }
+        }
+      }
+    } catch {
+      // ignore SW errors
+    }
+
+    // 4. Force a full fresh GET pull from Google Apps Script
+    if (isBoundCloud) {
+      if (isSyncingRef.current) {
+        await new Promise((resolve) => window.setTimeout(resolve, 400));
+      }
+      const res = await pullFromCloud(undefined, undefined, { silent: false });
+      if (res.ok) {
+        return {
+          ok: true,
+          message: '✅ 已清除快取並重新同步最新資料！',
+          shouldReload: swActivated,
+        };
+      }
+      return {
+        ok: false,
+        message: res.message || '快取已清除，但雲端重新拉取失敗，請稍後再點「立即同步」。',
+        shouldReload: false,
+      };
+    }
+
+    return {
+      ok: true,
+      message: '✅ 已清除本機舊快取並重新整理！',
+      shouldReload: true,
+    };
+  }, [persistQueue, pullFromCloud, updateWorkspaceRecord]);
+
   const activeBabySleep =
     activeSleep && (activeSleep.babyId || primaryBabyId) === activeBaby.id ? activeSleep : null;
 
@@ -2954,5 +3180,6 @@ export function useBabyStore(options?: {
     cancelSleepTimer,
     resetToDemoData,
     archiveAndClearDemoData,
+    clearLocalCacheAndResync,
   };
 }
